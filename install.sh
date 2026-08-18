@@ -10,7 +10,13 @@ while [ -L "$SOURCE" ]; do
 done
 PROJECT_DIR="$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )"
 
-echo "⚡ 正在安装 Cursor Account Switcher 全局命令..."
+echo "⚡ 正在安装 Cursor Account Switcher 全局命令与托盘组件..."
+
+# 安装菜单栏所需轻量依赖 rumps
+if ! python3 -c "import rumps" >/dev/null 2>&1; then
+    echo "📦 正在安装 macOS 菜单栏支持库 rumps..."
+    pip3 install rumps >/dev/null 2>&1 || true
+fi
 
 # 确保脚本有执行权限
 chmod +x "$PROJECT_DIR/cursor_switch.py"

@@ -459,10 +459,11 @@ def interactive_menu():
         print(f"  {Color.CYAN}4.{Color.RESET} 🆕 准备登录全新账号 (Clear & Login New)")
         print(f"  {Color.CYAN}5.{Color.RESET} 🗑  删除指定 Profile (Delete Profile)")
         print(f"  {Color.CYAN}6.{Color.RESET} 📦 备份与恢复管理 (Backups & Restore)")
+        print(f"  {Color.CYAN}7.{Color.RESET} 🖥  启动顶部菜单栏托盘 (Start Menu Bar Tray)")
         print(f"  {Color.CYAN}0.{Color.RESET} 🚪 退出 (Exit)")
         print("-" * 58)
 
-        choice = input(f"{Color.BOLD}请输入选项编号 [0-6]: {Color.RESET}").strip()
+        choice = input(f"{Color.BOLD}请输入选项编号 [0-7]: {Color.RESET}").strip()
 
         if choice == "1":
             profiles = ProfileManager.load_profiles()
@@ -581,6 +582,13 @@ def interactive_menu():
                     CursorProcess.launch()
             input("\n按回车键继续...")
 
+        elif choice == "7":
+            tray_script = Path(__file__).parent / "menu_bar.py"
+            cprint("\n🖥 正在启动 macOS 顶部菜单栏托盘应用...", Color.CYAN, bold=True)
+            subprocess.Popen([sys.executable, str(tray_script)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            cprint("✔ 已在后台启动！请查看屏幕右上角状态栏中的 ⚡ Cursor 图标。\n", Color.GREEN)
+            input("按回车键继续...")
+
         elif choice == "0":
             cprint("\n👋 感谢使用，再见！\n", Color.CYAN)
             break
@@ -623,6 +631,10 @@ def main():
     # backup
     subparsers.add_parser("backup", help="手动创建当前认证数据库备份")
 
+    # tray / gui
+    p_tray = subparsers.add_parser("tray", aliases=["gui", "bar"], help="启动 macOS 菜单栏托盘应用")
+    p_tray.add_argument("-d", "--daemon", action="store_true", help="在后台守护进程运行托盘程序")
+
     args = parser.parse_args()
 
     if not args.command:
@@ -651,6 +663,16 @@ def main():
     elif cmd == "backup":
         b_dir = CursorAuth.backup()
         cprint(f"✔ 备份成功: {b_dir}", Color.GREEN)
+    elif cmd in ("tray", "gui", "bar"):
+        tray_script = Path(__file__).parent / "menu_bar.py"
+        if args.daemon:
+            subprocess.Popen([sys.executable, str(tray_script)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            cprint("✔ macOS 顶部菜单栏托盘程序已在后台启动！", Color.GREEN, bold=True)
+            cprint("👉 请查看屏幕右上角状态栏中的 ⚡ Cursor 图标。", Color.CYAN)
+        else:
+            cprint("⚡ 正在启动 macOS 顶部菜单栏托盘应用（按 Ctrl+C 可停止，或使用 'cs tray -d' 后台启动）...", Color.CYAN)
+            subprocess.run([sys.executable, str(tray_script)])
+
 
 if __name__ == "__main__":
     main()

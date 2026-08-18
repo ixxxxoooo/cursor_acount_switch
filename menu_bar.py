@@ -31,7 +31,7 @@ class CursorTrayApp(rumps.App):
     def __init__(self):
         super(CursorTrayApp, self).__init__(
             name="Cursor Switcher",
-            title="⚡ Cursor",
+            title="👤 Cursor",
             quit_button=None  # 自定义退出按钮
         )
         self.current_email = ""
@@ -42,7 +42,7 @@ class CursorTrayApp(rumps.App):
         """重新构建下拉菜单结构"""
         self.menu.clear()
 
-        # 1. 获取当前登录状态
+        # 1. 获取当前登录状态与 Profiles
         curr = CursorAuth.get_current_auth()
         profiles = ProfileManager.load_profiles()
 
@@ -58,23 +58,28 @@ class CursorTrayApp(rumps.App):
                     break
             self.current_profile_name = matched_name
 
-            status_title = f"● 当前: {self.current_email} [{plan}]"
-            bar_title = f"⚡ {matched_name}" if matched_name else f"⚡ {self.current_email.split('@')[0]}"
+            status_title = f"● 当前登录: {self.current_email} [{plan}]"
+            # 托盘顶部图标：显示用户图标与当前账号别名
+            if matched_name:
+                bar_title = f"👤 {matched_name}"
+            else:
+                user_prefix = self.current_email.split("@")[0] if "@" in self.current_email else "已登录"
+                bar_title = f"👤 {user_prefix}"
         else:
             self.current_email = ""
             self.current_profile_name = ""
             status_title = "○ 当前状态: 未登录"
-            bar_title = "⚡ 未登录"
+            bar_title = "👤 未登录"
 
         self.title = bar_title
 
-        # 添加状态栏信息项 (点击可重新检查)
+        # 添加状态栏信息项 (点击可手动刷新状态)
         status_item = rumps.MenuItem(status_title, callback=self.on_refresh)
         self.menu.add(status_item)
         self.menu.add(rumps.separator)
 
         # 2. 账号 Profiles 列表
-        self.menu.add(rumps.MenuItem("--- 账号列表 (点击直接切换) ---"))
+        self.menu.add(rumps.MenuItem("--- 账号列表 (点击切换) ---"))
         if not profiles:
             empty_item = rumps.MenuItem("  (暂无保存的账号，请先保存)")
             self.menu.add(empty_item)
@@ -86,23 +91,47 @@ class CursorTrayApp(rumps.App):
                 is_active = (p_name == self.current_profile_name or (p_email == self.current_email and bool(p_email)))
                 
                 prefix = "✓ " if is_active else "  "
-                user_logo = "👑" if "pro" in str(p_plan).lower() else "👤"
-                item_title = f"{prefix}{user_logo} {p_name}: {p_email}{p_remark}"
+                item_title = f"{prefix}👤 {p_name}: {p_email}{p_remark}"
                 
-                # 绑定切换回调函数
-                item = rumps.MenuItem(item_title, callback=self.make_switch_callback(p_name))
+                # 创建带二级子菜单的 Profile 项
+                profile_menu = rumps.MenuItem(item_title)
                 if is_active:
-                    item.state = 1
-                self.menu.add(item)
+                    profile_menu.state = 1
+
+                # 二级子菜单：立即切换
+                switch_sub = rumps.MenuItem(
+                    f"👉 切换至此账号 ({p_name})",
+                    callback=self.make_switch_callback(p_name)
+                )
+                profile_menu.add(switch_sub)
+
+                # 二级子菜单：重命名别名与备注
+                rename_sub = rumps.MenuItem(
+                    f"✏️ 重命名 / 修改备注...",
+                    callback=self.make_rename_callback(p_name)
+                )
+                profile_menu.add(rename_sub)
+
+                # 二级子菜单：删除该 Profile
+                delete_sub = rumps.MenuItem(
+                    f"🗑️ 删除此 Profile",
+                    callback=self.make_delete_callback(p_name)
+                )
+                profile_menu.add(delete_sub)
+
+                self.menu.add(profile_menu)
 
         self.menu.add(rumps.separator)
 
         # 3. 常用操作
-        self.menu.add(rumps.MenuItem("💾 保存当前登录态为 Profile...", callback=self.on_save_current))
-        self.menu.add(rumps.MenuItem("✏️ 重命名/修改 Profile 别名...", callback=self.on_rename_profile))
-        self.menu.add(rumps.MenuItem("🆕 准备登录新账号...", callback=self.on_login_new))
-        self.menu.add(rumps.MenuItem("🔄 重启 Cursor", callback=self.on_restart_cursor))
-        self.menu.add(rumps.MenuItem("📂 打开配置目录", callback=self.on_open_config_dir))
+        self.menu.add(rumps.MenuItem("💾 保存当前登录态为新 Profile...", callback=self.on_save_current))
+        if self.current_profile_name:
+            self.menu.add(rumps.MenuItem(f"🔄 同步更新当前 [{self.current_profile_name}] 凭据", callback=self.on_sync_current_profile))
+        
+        self.menu.add(rumps.MenuItem("🆕 准备登录全新账号...", callback=self.on_login_new))
+        self.menu.add(rumps.MenuItem("🚀 启动 / 唤醒 Cursor", callback=self.on_launch_cursor))
+        self.menu.add(rumps.MenuItem("🔄 重启 Cursor 客户端", callback=self.on_restart_cursor))
+        self.menu.add(rumps.MenuItem("📁 打开配置与备份目录", callback=self.on_open_config_dir))
 
         self.menu.add(rumps.separator)
         self.menu.add(rumps.MenuItem("🚪 退出托盘程序", callback=self.on_quit))
@@ -128,11 +157,101 @@ class CursorTrayApp(rumps.App):
                 )
                 self.build_menu()
             else:
-                rumps.alert(title="切换失败", message=f"无法切换至 [{profile_name}]，请查看日志。")
+                rumps.alert(title="切换失败", message=f"无法切换至 [{profile_name}]，请查看终端日志。")
+        return callback
+
+    def make_rename_callback(self, old_name):
+        """生成针对特定 Profile 的重命名回调"""
+        def callback(sender):
+            profiles = ProfileManager.load_profiles()
+            if old_name not in profiles:
+                rumps.alert(title="错误", message=f"Profile [{old_name}] 不存在！")
+                return
+
+            p_data = profiles[old_name]
+            old_remark = p_data.get("remark", "")
+            
+            # 弹窗 1：新名称
+            win_name = rumps.Window(
+                message=f"当前账号邮箱: {p_data.get('email')}\n请输入新的 Profile 名称:",
+                title=f"重命名 [{old_name}]",
+                default_text=old_name,
+                ok="下一步",
+                cancel="取消",
+                dimensions=(300, 24)
+            )
+            res_name = win_name.run()
+            if not res_name.clicked:
+                return
+
+            new_name = res_name.text.strip()
+            if not new_name:
+                rumps.alert(title="错误", message="名称不能为空！")
+                return
+
+            # 弹窗 2：新备注
+            win_remark = rumps.Window(
+                message=f"请输入备注说明 (例如: 公司号/个人号):",
+                title=f"修改备注",
+                default_text=old_remark,
+                ok="保存修改",
+                cancel="跳过",
+                dimensions=(300, 24)
+            )
+            res_remark = win_remark.run()
+            new_remark = res_remark.text.strip() if res_remark.clicked else old_remark
+
+            success = ProfileManager.rename_profile(old_name, new_name, new_remark)
+            if success:
+                rumps.notification(
+                    title="修改成功",
+                    subtitle=f"Profile [{new_name}] 已更新",
+                    message=f"备注: {new_remark or '无'}"
+                )
+                self.build_menu()
+            else:
+                rumps.alert(title="修改失败", message="新名称已存在或修改异常！")
+
+        return callback
+
+    def make_delete_callback(self, profile_name):
+        """生成删除 Profile 的回调"""
+        def callback(sender):
+            res = rumps.alert(
+                title="删除确认",
+                message=f"确定要删除 Profile [{profile_name}] 吗？\n删除后无法通过托盘快速切换到该账号。",
+                ok="删除",
+                cancel="取消"
+            )
+            if res == 1:
+                ProfileManager.delete_profile(profile_name)
+                rumps.notification(
+                    title="删除成功",
+                    subtitle=f"Profile [{profile_name}] 已移除",
+                    message=""
+                )
+                self.build_menu()
         return callback
 
     def on_refresh(self, sender):
         """刷新状态"""
+        self.build_menu()
+        rumps.notification(
+            title="状态已刷新",
+            subtitle="",
+            message="已同步最新的 Cursor 登录状态与 Profile 列表"
+        )
+
+    def on_sync_current_profile(self, sender):
+        """将当前活跃的凭据同步覆盖到当前绑定的 Profile"""
+        if not self.current_profile_name:
+            return
+        ProfileManager.save_current_as_profile(self.current_profile_name)
+        rumps.notification(
+            title="凭据同步成功",
+            subtitle=f"已更新 [{self.current_profile_name}] 的最新凭据",
+            message=""
+        )
         self.build_menu()
 
     def on_save_current(self, sender):
@@ -166,54 +285,6 @@ class CursorTrayApp(rumps.App):
             )
             self.build_menu()
 
-    def on_rename_profile(self, sender):
-        """重命名已保存的 Profile"""
-        profiles = ProfileManager.load_profiles()
-        if not profiles:
-            rumps.alert(title="提示", message="暂无已保存的 Profile，请先保存账号！")
-            return
-
-        names_list = "\n".join([f"• {k} ({v.get('email')})" for k, v in profiles.items()])
-        window = rumps.Window(
-            message=f"当前已有的 Profile 列表:\n{names_list}\n\n请输入【原名称 -> 新名称】(例如: {list(profiles.keys())[0]} -> new_name):",
-            title="重命名 Profile",
-            default_text=f"{list(profiles.keys())[0]} -> ",
-            ok="确定修改",
-            cancel="取消",
-            dimensions=(320, 24)
-        )
-        response = window.run()
-        if response.clicked:
-            text = response.text.strip()
-            if "->" in text:
-                parts = [p.strip() for p in text.split("->")]
-                old_name, new_name = parts[0], parts[1]
-            elif " " in text:
-                parts = text.split()
-                old_name, new_name = parts[0], parts[1]
-            else:
-                rumps.alert(title="格式错误", message="请输入类似 '旧名称 -> 新名称' 的格式！")
-                return
-
-            if not old_name or not new_name:
-                rumps.alert(title="错误", message="原名称和新名称不能为空！")
-                return
-
-            if old_name not in profiles:
-                rumps.alert(title="错误", message=f"未找到原名称 [{old_name}]！")
-                return
-
-            success = ProfileManager.rename_profile(old_name, new_name)
-            if success:
-                rumps.notification(
-                    title="重命名成功",
-                    subtitle=f"[{old_name}] 已更名为 [{new_name}]",
-                    message="Profile 列表已刷新"
-                )
-                self.build_menu()
-            else:
-                rumps.alert(title="修改失败", message="重命名失败，请检查名称是否重复。")
-
     def on_login_new(self, sender):
         """重置凭据准备登录新账号"""
         response = rumps.alert(
@@ -232,6 +303,10 @@ class CursorTrayApp(rumps.App):
                 message="请在打开的 Cursor 中登录新账号，登录后在托盘点击「保存当前登录态」即可！"
             )
             self.build_menu()
+
+    def on_launch_cursor(self, sender):
+        """唤起/打开 Cursor"""
+        CursorProcess.launch()
 
     def on_restart_cursor(self, sender):
         """重启 Cursor"""

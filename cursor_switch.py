@@ -759,9 +759,9 @@ def main():
         if args.daemon:
             subprocess.Popen([sys.executable, str(tray_script)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             cprint("✔ macOS 顶部菜单栏托盘程序已在后台启动！", Color.GREEN, bold=True)
-            cprint("👉 请查看屏幕右上角状态栏中的 ⚡ Cursor 图标。", Color.CYAN)
+            cprint("👉 请查看屏幕右上角状态栏中的 👤 Cursor 图标。", Color.CYAN)
         else:
-            cprint("⚡ 正在启动 macOS 顶部菜单栏托盘应用（按 Ctrl+C 可停止，或使用 'cs tray -d' 后台启动）...", Color.CYAN)
+            cprint("👤 正在启动 macOS 顶部菜单栏托盘应用（按 Ctrl+C 可停止，或使用 'cs tray -d' 后台启动）...", Color.CYAN)
             subprocess.run([sys.executable, str(tray_script)])
 
 

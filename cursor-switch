@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Cursor 账号快速切换启动脚本 (支持 symlink 软链接解析)
+
+# 解析脚本真实物理路径
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ $SOURCE != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+SCRIPT_DIR="$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )"
+
+# 使用系统 python3 运行主程序
+python3 "$SCRIPT_DIR/cursor_switch.py" "$@"

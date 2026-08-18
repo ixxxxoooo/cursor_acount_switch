@@ -91,7 +91,7 @@ class CursorProcess:
         sys_name = CursorPath.get_system()
         try:
             if "darwin" in sys_name:
-                res = subprocess.run(["pgrep", "-f", "Cursor.app"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                res = subprocess.run(["pgrep", "-f", "/Cursor.app/"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 return res.returncode == 0
             elif "windows" in sys_name:
                 res = subprocess.run(["tasklist", "/FI", "IMAGENAME eq Cursor.exe"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -107,19 +107,19 @@ class CursorProcess:
         if not CursorProcess.is_running():
             return True
 
-        cprint("⏳ 检测到 Cursor 正在运行，正在关闭 Cursor 以确保数据写入安全...", Color.YELLOW)
+        cprint("⏳ 检测到 Cursor 正在运行，正在关闭 Cursor 并等待完全退出...", Color.YELLOW)
         sys_name = CursorPath.get_system()
         try:
             if "darwin" in sys_name:
                 # 优雅退出
                 subprocess.run(["osascript", "-e", 'tell application "Cursor" to quit'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                for _ in range(15):
+                for _ in range(12):
                     time.sleep(0.3)
                     if not CursorProcess.is_running():
                         break
-                # 若未退出则强杀
+                # 若仍有 helper 残留则强杀
                 if CursorProcess.is_running():
-                    subprocess.run(["pkill", "-9", "-f", "Cursor.app"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    subprocess.run(["pkill", "-9", "-f", "/Cursor.app/"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             elif "windows" in sys_name:
                 subprocess.run(["taskkill", "/IM", "Cursor.exe", "/T"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 time.sleep(1)
@@ -131,8 +131,9 @@ class CursorProcess:
                 if CursorProcess.is_running():
                     subprocess.run(["pkill", "-9", "-f", "cursor"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-            time.sleep(0.5)
-            cprint("✔ Cursor 已关闭", Color.GREEN)
+            # 等待文件锁彻底释放
+            time.sleep(0.6)
+            cprint("✔ Cursor 及后台子进程已完全关闭", Color.GREEN)
             return True
         except Exception as e:
             cprint(f"❌ 关闭 Cursor 失败: {e}", Color.RED)
@@ -202,9 +203,9 @@ class CursorAuth:
 
         data = {}
         try:
-            conn = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True)
+            conn = sqlite3.connect(str(state_db), timeout=15)
             cursor = conn.cursor()
-            cursor.execute("SELECT key, value FROM ItemTable WHERE key LIKE 'cursorAuth/%' OR key IN ('adminSettings.cachedAuthId', 'glass.lastSignedInAuthId')")
+            cursor.execute("SELECT key, value FROM ItemTable WHERE key LIKE 'cursorAuth/%' OR key IN ('adminSettings.cachedAuthId', 'glass.lastSignedInAuthId', 'cursor.update.sendAuthHeaders') OR key LIKE 'cursor/glass.%' OR key LIKE 'cloudAgentRepository.agents.%'")
             rows = cursor.fetchall()
             for k, v in rows:
                 data[k] = v
@@ -246,20 +247,37 @@ class CursorAuth:
             state_db.parent.mkdir(parents=True, exist_ok=True)
 
         # 1. 更新 SQLite
-        conn = sqlite3.connect(state_db)
+        conn = sqlite3.connect(state_db, timeout=15)
         cursor = conn.cursor()
         cursor.execute("CREATE TABLE IF NOT EXISTS ItemTable (key TEXT PRIMARY KEY, value TEXT)")
         
-        # 先清除现有 auth 相关的键
-        cursor.execute("DELETE FROM ItemTable WHERE key LIKE 'cursorAuth/%' OR key IN ('adminSettings.cachedAuthId', 'glass.lastSignedInAuthId')")
+        # 清除现有 auth 和旧 session 相关的键
+        cursor.execute("DELETE FROM ItemTable WHERE key LIKE 'cursorAuth/%' OR key IN ('adminSettings.cachedAuthId', 'glass.lastSignedInAuthId', 'cursor.update.sendAuthHeaders') OR key LIKE 'cursor/glass.%' OR key LIKE 'cloudAgentRepository.agents.%' OR key LIKE 'cursor/localLastActivity%'")
         
         # 写入新的 auth 键
         for k, v in auth_data.items():
             if v is not None:
-                cursor.execute("INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)", (k, v))
+                cursor.execute("INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)", (k, str(v)))
         
         conn.commit()
+
+        # 强制将 WAL 日志刷入主库并截断
+        try:
+            cursor.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            conn.commit()
+        except Exception:
+            pass
+
         conn.close()
+
+        # 清理可能残留的 wal / shm 临时文件
+        for extra_ext in ["-wal", "-shm"]:
+            extra_file = Path(f"{state_db}{extra_ext}")
+            if extra_file.exists():
+                try:
+                    extra_file.unlink()
+                except Exception:
+                    pass
 
         # 2. 更新 storage.json (硬件/遥测指纹)
         storage_json = CursorPath.get_storage_json()
@@ -294,11 +312,24 @@ class CursorAuth:
         CursorAuth.backup()
         state_db = CursorPath.get_state_db()
         if state_db.exists():
-            conn = sqlite3.connect(state_db)
+            conn = sqlite3.connect(state_db, timeout=15)
             cursor = conn.cursor()
-            cursor.execute("DELETE FROM ItemTable WHERE key LIKE 'cursorAuth/%' OR key IN ('adminSettings.cachedAuthId', 'glass.lastSignedInAuthId')")
+            cursor.execute("DELETE FROM ItemTable WHERE key LIKE 'cursorAuth/%' OR key IN ('adminSettings.cachedAuthId', 'glass.lastSignedInAuthId', 'cursor.update.sendAuthHeaders') OR key LIKE 'cursor/glass.%' OR key LIKE 'cloudAgentRepository.agents.%' OR key LIKE 'cursor/localLastActivity%'")
             conn.commit()
+            try:
+                cursor.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                conn.commit()
+            except Exception:
+                pass
             conn.close()
+
+            for extra_ext in ["-wal", "-shm"]:
+                extra_file = Path(f"{state_db}{extra_ext}")
+                if extra_file.exists():
+                    try:
+                        extra_file.unlink()
+                    except Exception:
+                        pass
 
         if generate_new_ids:
             storage_json = CursorPath.get_storage_json()

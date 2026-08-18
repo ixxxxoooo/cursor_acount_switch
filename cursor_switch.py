@@ -386,6 +386,25 @@ class ProfileManager:
         return True
 
     @staticmethod
+    def rename_profile(old_name, new_name, new_remark=None):
+        profiles = ProfileManager.load_profiles()
+        if old_name not in profiles:
+            cprint(f"❌ 找不到名为 [{old_name}] 的 Profile！", Color.RED)
+            return False
+
+        if old_name != new_name and new_name in profiles:
+            cprint(f"❌ 已存在名为 [{new_name}] 的 Profile，请使用其他名称！", Color.RED)
+            return False
+
+        data = profiles.pop(old_name)
+        if new_remark is not None and new_remark != "":
+            data["remark"] = new_remark
+        profiles[new_name] = data
+        ProfileManager.save_profiles(profiles)
+        cprint(f"✔ 成功将 Profile [{old_name}] 重命名为 [{new_name}]！", Color.GREEN, bold=True)
+        return True
+
+    @staticmethod
     def delete_profile(profile_name):
         profiles = ProfileManager.load_profiles()
         if profile_name not in profiles:
@@ -441,8 +460,9 @@ def list_profiles_ui():
 
         is_active = (email == curr_email and bool(curr_email))
         active_badge = f"{Color.GREEN} [当前生效] {Color.RESET}" if is_active else ""
+        user_logo = "👑" if "pro" in str(plan).lower() else "👤"
 
-        cprint(f"  [{idx}] {Color.BOLD}{name}{Color.RESET}{active_badge}")
+        cprint(f"  [{idx}] {user_logo} {Color.BOLD}{name}{Color.RESET}{active_badge}")
         print(f"      ✉ 邮箱: {email} | 订阅: {plan}{remark}")
         print(f"      🕒 保存时间: {saved_at}")
     print("=" * 58 + "\n")
@@ -457,13 +477,14 @@ def interactive_menu():
         print(f"  {Color.CYAN}2.{Color.RESET} 💾 保存当前登录态为新 Profile (Save Current)")
         print(f"  {Color.CYAN}3.{Color.RESET} 📋 查看所有已保存 Profile (List Profiles)")
         print(f"  {Color.CYAN}4.{Color.RESET} 🆕 准备登录全新账号 (Clear & Login New)")
-        print(f"  {Color.CYAN}5.{Color.RESET} 🗑  删除指定 Profile (Delete Profile)")
-        print(f"  {Color.CYAN}6.{Color.RESET} 📦 备份与恢复管理 (Backups & Restore)")
-        print(f"  {Color.CYAN}7.{Color.RESET} 🖥  启动顶部菜单栏托盘 (Start Menu Bar Tray)")
+        print(f"  {Color.CYAN}5.{Color.RESET} ✏️  重命名 Profile 或修改备注 (Rename / Edit)")
+        print(f"  {Color.CYAN}6.{Color.RESET} 🗑  删除指定 Profile (Delete Profile)")
+        print(f"  {Color.CYAN}7.{Color.RESET} 📦 备份与恢复管理 (Backups & Restore)")
+        print(f"  {Color.CYAN}8.{Color.RESET} 🖥  启动顶部菜单栏托盘 (Start Menu Bar Tray)")
         print(f"  {Color.CYAN}0.{Color.RESET} 🚪 退出 (Exit)")
         print("-" * 58)
 
-        choice = input(f"{Color.BOLD}请输入选项编号 [0-7]: {Color.RESET}").strip()
+        choice = input(f"{Color.BOLD}请输入选项编号 [0-8]: {Color.RESET}").strip()
 
         if choice == "1":
             profiles = ProfileManager.load_profiles()
@@ -527,6 +548,37 @@ def interactive_menu():
             if not profiles:
                 input("按回车键继续...")
                 continue
+
+            keys = list(profiles.keys())
+            val = input(f"{Color.BOLD}请输入要重命名的 Profile 序号或旧名称 (输入 q 返回): {Color.RESET}").strip()
+            if val.lower() == "q" or not val:
+                continue
+
+            old_name = None
+            if val.isdigit() and 1 <= int(val) <= len(keys):
+                old_name = keys[int(val) - 1]
+            elif val in profiles:
+                old_name = val
+            else:
+                cprint(f"❌ 无效的输入: {val}", Color.RED)
+                input("按回车键继续...")
+                continue
+
+            old_remark = profiles[old_name].get("remark", "")
+            new_name = input(f"{Color.BOLD}请输入新名称 (当前: {old_name}): {Color.RESET}").strip() or old_name
+            new_remark = input(f"{Color.BOLD}请输入新备注 (当前: {old_remark or '无'}，直接回车保持不变): {Color.RESET}").strip()
+            if new_remark == "":
+                new_remark = old_remark
+
+            ProfileManager.rename_profile(old_name, new_name, new_remark)
+            input("\n按回车键继续...")
+
+        elif choice == "6":
+            list_profiles_ui()
+            profiles = ProfileManager.load_profiles()
+            if not profiles:
+                input("按回车键继续...")
+                continue
             
             keys = list(profiles.keys())
             val = input(f"{Color.BOLD}请输入要删除的 Profile 序号或名称 (输入 q 返回): {Color.RESET}").strip()
@@ -548,7 +600,7 @@ def interactive_menu():
                 ProfileManager.delete_profile(target_name)
             input("按回车键继续...")
 
-        elif choice == "6":
+        elif choice == "7":
             backups_dir = CursorPath.get_app_data_dir() / "backups"
             backups = sorted([d for d in backups_dir.iterdir() if d.is_dir()], reverse=True)
             print("\n" + "=" * 58)
@@ -582,7 +634,7 @@ def interactive_menu():
                     CursorProcess.launch()
             input("\n按回车键继续...")
 
-        elif choice == "7":
+        elif choice == "8":
             tray_script = Path(__file__).parent / "menu_bar.py"
             cprint("\n🖥 正在启动 macOS 顶部菜单栏托盘应用...", Color.CYAN, bold=True)
             subprocess.Popen([sys.executable, str(tray_script)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -621,6 +673,12 @@ def main():
     p_use.add_argument("name", help="Profile 名称")
     p_use.add_argument("--no-restart", action="store_true", help="切换后不自动重启 Cursor")
 
+    # rename / mv
+    p_ren = subparsers.add_parser("rename", aliases=["mv"], help="重命名指定的 Profile 或修改备注")
+    p_ren.add_argument("old_name", help="原 Profile 名称")
+    p_ren.add_argument("new_name", help="新 Profile 名称")
+    p_ren.add_argument("-m", "--remark", default=None, help="新备注说明")
+
     # delete / rm
     p_del = subparsers.add_parser("delete", aliases=["rm"], help="删除指定的 Profile")
     p_del.add_argument("name", help="Profile 名称")
@@ -652,6 +710,8 @@ def main():
         ProfileManager.save_current_as_profile(args.name, args.remark)
     elif cmd in ("use", "switch"):
         ProfileManager.switch_to_profile(args.name, restart=not args.no_restart)
+    elif cmd in ("rename", "mv"):
+        ProfileManager.rename_profile(args.old_name, args.new_name, args.remark)
     elif cmd in ("delete", "rm"):
         ProfileManager.delete_profile(args.name)
     elif cmd == "new":

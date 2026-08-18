@@ -3,7 +3,7 @@
 
 """
 Cursor Account Switcher - macOS 菜单栏托盘应用
-常驻 Mac 顶部状态栏，提供一键查看、保存、切换 Cursor 账号体验。
+常驻 Mac 顶部状态栏，提供一键查看、保存、重命名、切换 Cursor 账号体验。
 """
 
 import sys
@@ -74,18 +74,20 @@ class CursorTrayApp(rumps.App):
         self.menu.add(rumps.separator)
 
         # 2. 账号 Profiles 列表
-        self.menu.add(rumps.MenuItem("--- 账号列表 (点击切换) ---"))
+        self.menu.add(rumps.MenuItem("--- 账号列表 (点击直接切换) ---"))
         if not profiles:
             empty_item = rumps.MenuItem("  (暂无保存的账号，请先保存)")
             self.menu.add(empty_item)
         else:
             for p_name, p_data in profiles.items():
                 p_email = p_data.get("email", "")
+                p_plan = p_data.get("plan", "")
                 p_remark = f" ({p_data.get('remark')})" if p_data.get("remark") else ""
                 is_active = (p_name == self.current_profile_name or (p_email == self.current_email and bool(p_email)))
                 
                 prefix = "✓ " if is_active else "  "
-                item_title = f"{prefix}👤 {p_name}: {p_email}{p_remark}"
+                user_logo = "👑" if "pro" in str(p_plan).lower() else "👤"
+                item_title = f"{prefix}{user_logo} {p_name}: {p_email}{p_remark}"
                 
                 # 绑定切换回调函数
                 item = rumps.MenuItem(item_title, callback=self.make_switch_callback(p_name))
@@ -97,9 +99,10 @@ class CursorTrayApp(rumps.App):
 
         # 3. 常用操作
         self.menu.add(rumps.MenuItem("💾 保存当前登录态为 Profile...", callback=self.on_save_current))
+        self.menu.add(rumps.MenuItem("✏️ 重命名/修改 Profile 别名...", callback=self.on_rename_profile))
         self.menu.add(rumps.MenuItem("🆕 准备登录新账号...", callback=self.on_login_new))
         self.menu.add(rumps.MenuItem("🔄 重启 Cursor", callback=self.on_restart_cursor))
-        self.menu.add(rumps.MenuItem("📁 打开配置目录", callback=self.on_open_config_dir))
+        self.menu.add(rumps.MenuItem("📂 打开配置目录", callback=self.on_open_config_dir))
 
         self.menu.add(rumps.separator)
         self.menu.add(rumps.MenuItem("🚪 退出托盘程序", callback=self.on_quit))
@@ -162,6 +165,54 @@ class CursorTrayApp(rumps.App):
                 message=f"绑定邮箱: {curr.get('email')}"
             )
             self.build_menu()
+
+    def on_rename_profile(self, sender):
+        """重命名已保存的 Profile"""
+        profiles = ProfileManager.load_profiles()
+        if not profiles:
+            rumps.alert(title="提示", message="暂无已保存的 Profile，请先保存账号！")
+            return
+
+        names_list = "\n".join([f"• {k} ({v.get('email')})" for k, v in profiles.items()])
+        window = rumps.Window(
+            message=f"当前已有的 Profile 列表:\n{names_list}\n\n请输入【原名称 -> 新名称】(例如: {list(profiles.keys())[0]} -> new_name):",
+            title="重命名 Profile",
+            default_text=f"{list(profiles.keys())[0]} -> ",
+            ok="确定修改",
+            cancel="取消",
+            dimensions=(320, 24)
+        )
+        response = window.run()
+        if response.clicked:
+            text = response.text.strip()
+            if "->" in text:
+                parts = [p.strip() for p in text.split("->")]
+                old_name, new_name = parts[0], parts[1]
+            elif " " in text:
+                parts = text.split()
+                old_name, new_name = parts[0], parts[1]
+            else:
+                rumps.alert(title="格式错误", message="请输入类似 '旧名称 -> 新名称' 的格式！")
+                return
+
+            if not old_name or not new_name:
+                rumps.alert(title="错误", message="原名称和新名称不能为空！")
+                return
+
+            if old_name not in profiles:
+                rumps.alert(title="错误", message=f"未找到原名称 [{old_name}]！")
+                return
+
+            success = ProfileManager.rename_profile(old_name, new_name)
+            if success:
+                rumps.notification(
+                    title="重命名成功",
+                    subtitle=f"[{old_name}] 已更名为 [{new_name}]",
+                    message="Profile 列表已刷新"
+                )
+                self.build_menu()
+            else:
+                rumps.alert(title="修改失败", message="重命名失败，请检查名称是否重复。")
 
     def on_login_new(self, sender):
         """重置凭据准备登录新账号"""

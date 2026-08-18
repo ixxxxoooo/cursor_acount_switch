@@ -75,6 +75,7 @@ cs tray -d
 | :--- | :--- | :--- |
 | `./cursor-switch current` | 查看当前正在登录的 Cursor 账号 | `./cursor-switch current` |
 | `./cursor-switch save <名称>` | 将当前登录态保存为指定名称的 Profile | `./cursor-switch save work -m "公司账号"` |
+| `./cursor-switch rename <旧名> <新名>` | **重命名已有 Profile 或修改备注** | `./cursor-switch rename acc1 work -m "新备注"` |
 | `./cursor-switch use <名称>` 或 `switch` | 一键切换至指定账号并自动重启 Cursor | `./cursor-switch use work` |
 | `./cursor-switch tray -d` 或 `gui` | **在后台启动 macOS 顶部菜单栏托盘应用** | `./cursor-switch tray -d` |
 | `./cursor-switch list` | 列出所有已保存的账号 Profile | `./cursor-switch list` |

@@ -1,0 +1,42 @@
+# Cursor Account Switcher - 项目开发规则 (Project Rules)
+
+## 核心开发与交付原则
+
+1. **简洁至上 (KISS 原则)**：保持代码轻量可维护，零非必要第三方依赖，优先采用 Python 3 标准库与系统原生接口。
+2. **安全第一**：严防凭据泄露，用户个人的 Profile、Token 及 Backup 仅保存在本地 `~/.cursor_switch/` 中，严禁提交任何私密数据到 Git 仓库。
+
+## 自动化开发工作流规范 (Mandatory Workflow)
+
+每当完成任何功能新增、Bug 修复或文档修改时，必须严格执行以下三步闭环：
+
+### 第一步：本地测试验证 (Verify)
+- 修改完成后，**必须立即执行实际运行测试**。
+- 验证关键指令（如 `cs current`, `cs list`, `cs use ...`, `cs tray`）与业务逻辑无报错、状态解析准确。
+
+### 第二步：规范化 Git 提交 (Commit)
+- 测试确认 100% 通过后，**必须立即执行 Git 提交**。
+- 遵循 Conventional Commits 规范，清晰描述本次变更：
+  - `feat:` 新增功能特性
+  - `fix:` 修复问题 / Bug
+  - `docs:` 更新文档或说明书
+  - `refactor:` 代码重构与结构优化
+  - `style:` 格式调整与 UI 细节美化
+
+### 第三步：自动推送到远程仓库 (Push)
+- 本地 Commit 完成后，**必须立即自动执行 `git push`** 将最新提交同步推送到远程 GitHub 仓库，保持代码云端最新状态。
+
+---
+
+## 示例命令流程
+
+```bash
+# 1. 验证功能
+python3 cursor_switch.py current
+
+# 2. 提交代码
+git add .
+git commit -m "feat: xxx"
+
+# 3. 推送远程
+git push origin main
+```

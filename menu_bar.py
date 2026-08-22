@@ -351,12 +351,11 @@ class CursorTrayApp(rumps.App):
                     or (p_email == self.current_email and bool(p_email))
                 )
 
-                if is_active:
-                    item_title = f"{p_name}: {p_email} (当前)"
-                else:
-                    item_title = f"{p_name}: {p_email}"
-
+                item_title = f"{p_name}: {p_email}"
                 profile_menu = rumps.MenuItem(item_title)
+
+                if is_active:
+                    set_menu_icon(profile_menu, "checkmark.circle.fill")
 
                 # 子菜单项：切换
                 switch_item = rumps.MenuItem("切换至此账号")

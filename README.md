@@ -43,7 +43,7 @@ cs tray -d
 │     ├── 切换至此账号
 │     ├── 重命名
 │     └── 删除此账号
-├── 公司: liwenjiao@zuoyebang.com (当前)
+├── ✓ 公司: liwenjiao@zuoyebang.com   ← 勾选图标标识当前账号
 │     ├── 切换至此账号
 │     ├── 重命名
 │     └── 删除此账号
@@ -59,6 +59,7 @@ cs tray -d
 ```
 
 - **切换账号**：展开账号子菜单，点击「切换至此账号」。
+- **当前账号标识**：账号列表中当前生效的 Profile 左侧显示 ✓ 勾选图标（SF Symbol `checkmark.circle.fill`）。
 - **重命名**：子菜单中点击「重命名」，仅修改 Profile 名称。
 - **同步凭据**：在 Cursor 中续费或更新 Token 后，点击「同步凭据」覆盖保存。
 - **系统通知**：切换成功后会弹出通知，显示 Cursor 彩色图标（需 `terminal-notifier`）。

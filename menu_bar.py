@@ -7,8 +7,9 @@ Cursor Account Switcher - macOS 菜单栏托盘应用
 常驻 Mac 顶部状态栏，提供一键查看、保存、重命名、切换 Cursor 账号体验。
 """
 
-import sys
+import shutil
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from cursor_switch import (
     CursorProcess,
     CursorPath
 )
-from icon_assets import resolve_tray_icon_path
+from icon_assets import resolve_tray_icon_path, resolve_notification_icon_path
 
 try:
     from rumps.rumps import _nsimage_from_file
@@ -197,8 +198,7 @@ end tell
 
 def show_notification(title, subtitle="", message=""):
     """
-    通过 macOS 原生 AppleScript 发送系统通知。
-    不依赖 rumps.notification，避免 pyenv Python 缺少 Info.plist 报错。
+    发送系统通知，优先使用 terminal-notifier 显示 Cursor 图标。
 
     @author ygw
     @param title: 通知标题
@@ -207,6 +207,28 @@ def show_notification(title, subtitle="", message=""):
     """
     parts = [p for p in (subtitle, message) if p]
     body = "\n".join(parts)
+
+    icon_path = resolve_notification_icon_path()
+    notifier = shutil.which("terminal-notifier")
+    if notifier and icon_path:
+        try:
+            subprocess.run(
+                [
+                    notifier,
+                    "-title", title,
+                    "-message", body,
+                    "-appIcon", icon_path,
+                    "-group", "cursor-switcher",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            return
+        except Exception:
+            pass
+
     escaped_title = title.replace("\\", "\\\\").replace('"', '\\"')
     escaped_body = body.replace("\\", "\\\\").replace('"', '\\"')
     script = f'display notification "{escaped_body}" with title "{escaped_title}"'

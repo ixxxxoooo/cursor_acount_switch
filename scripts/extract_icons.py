@@ -21,6 +21,8 @@ def main():
     print(f"原始图标: {icns_path}")
     print(f"托盘 1x: {tray_png}")
     print(f"托盘 2x: {tray_png_2x}")
+    from icon_assets import PROJECT_NOTIFICATION_PNG
+    print(f"通知图标: {PROJECT_NOTIFICATION_PNG}")
 
 
 if __name__ == "__main__":

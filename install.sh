@@ -13,9 +13,19 @@ PROJECT_DIR="$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )"
 echo "⚡ 正在安装 Cursor Account Switcher 全局命令与托盘组件..."
 
 # 确保项目内图标资源存在
-if [ ! -f "$PROJECT_DIR/assets/cursor-app.icns" ] || [ ! -f "$PROJECT_DIR/assets/cursor-tray.png" ] || [ ! -f "$PROJECT_DIR/assets/cursor-tray@2x.png" ]; then
+if [ ! -f "$PROJECT_DIR/assets/cursor-app.icns" ] || [ ! -f "$PROJECT_DIR/assets/cursor-tray.png" ] || [ ! -f "$PROJECT_DIR/assets/cursor-tray@2x.png" ] || [ ! -f "$PROJECT_DIR/assets/notification-icon.png" ]; then
     echo "📦 正在从本机 Cursor.app 提取原始图标到 assets/ ..."
     python3 "$PROJECT_DIR/scripts/extract_icons.py" || true
+fi
+
+# 安装 terminal-notifier（系统通知自定义图标）
+if ! command -v terminal-notifier >/dev/null 2>&1; then
+    if command -v brew >/dev/null 2>&1; then
+        echo "📦 正在安装 terminal-notifier（通知显示 Cursor 图标）..."
+        brew install terminal-notifier >/dev/null 2>&1 || true
+    else
+        echo "⚠ 未安装 terminal-notifier，通知将显示默认图标。可执行: brew install terminal-notifier"
+    fi
 fi
 
 # 安装菜单栏所需轻量依赖 rumps

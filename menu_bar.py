@@ -5,14 +5,9 @@
 """
 Cursor Account Switcher - macOS 菜单栏托盘应用
 常驻 Mac 顶部状态栏，提供一键查看、保存、重命名、切换 Cursor 账号体验。
-使用 SF Symbols 原生图标，不依赖任何 emoji。
-
-在「活动监视器」中的进程名为: CursorSwitcher
 """
 
 import sys
-import os
-import json
 import subprocess
 import threading
 from pathlib import Path
@@ -23,6 +18,12 @@ from cursor_switch import (
     CursorProcess,
     CursorPath
 )
+from icon_assets import resolve_tray_icon_path
+
+try:
+    from rumps.rumps import _nsimage_from_file
+except ImportError:
+    _nsimage_from_file = None
 
 try:
     import rumps
@@ -32,7 +33,6 @@ except ImportError:
     import rumps
 
 import AppKit
-from Foundation import NSMakeRect
 
 
 # ---------------------------------------------------------------------------
@@ -195,6 +195,32 @@ end tell
         pass
 
 
+def show_notification(title, subtitle="", message=""):
+    """
+    通过 macOS 原生 AppleScript 发送系统通知。
+    不依赖 rumps.notification，避免 pyenv Python 缺少 Info.plist 报错。
+
+    @author ygw
+    @param title: 通知标题
+    @param subtitle: 通知副标题
+    @param message: 通知正文
+    """
+    parts = [p for p in (subtitle, message) if p]
+    body = "\n".join(parts)
+    escaped_title = title.replace("\\", "\\\\").replace('"', '\\"')
+    escaped_body = body.replace("\\", "\\\\").replace('"', '\\"')
+    script = f'display notification "{escaped_body}" with title "{escaped_title}"'
+    try:
+        subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------------------
 #  托盘应用主体
 # ---------------------------------------------------------------------------
@@ -207,17 +233,41 @@ class CursorTrayApp(rumps.App):
     @author ygw
     """
 
-    APP_NAME = "CursorSwitcher"
-
     def __init__(self):
+        icon_path = resolve_tray_icon_path()
         super(CursorTrayApp, self).__init__(
-            name=self.APP_NAME,
-            title="CS",
+            name="Cursor Switcher",
+            title="",
+            icon=icon_path,
+            template=True,
             quit_button=None
         )
         self.current_email = ""
         self.current_profile_name = ""
         self.build_menu()
+        self.refresh_status_bar()
+
+    def refresh_status_bar(self):
+        """
+        刷新菜单栏图标与标题，确保托盘可见。
+
+        @author ygw
+        """
+        icon_path = resolve_tray_icon_path()
+        if icon_path and Path(icon_path).exists() and _nsimage_from_file:
+            self._icon = icon_path
+            self._icon_nsimage = _nsimage_from_file(
+                icon_path, dimensions=(18, 18), template=True
+            )
+
+        if not self.title:
+            self.title = ""
+
+        try:
+            self._nsapp.setStatusBarIcon()
+            self._nsapp.setStatusBarTitle()
+        except AttributeError:
+            pass
 
     def build_menu(self):
         """
@@ -244,17 +294,17 @@ class CursorTrayApp(rumps.App):
             self.current_profile_name = matched_name
 
             if matched_name:
-                self.title = f"CS | {matched_name}"
+                self.title = matched_name
             else:
                 user_prefix = self.current_email.split("@")[0] if "@" in self.current_email else "已登录"
-                self.title = f"CS | {user_prefix}"
+                self.title = user_prefix
 
             status_title = f"当前: {self.current_email} [{plan}]"
         else:
             self.current_email = ""
             self.current_profile_name = ""
             status_title = "当前: 未登录"
-            self.title = "CS | 未登录"
+            self.title = "未登录"
 
         status_item = rumps.MenuItem(status_title, callback=self.on_refresh)
         set_menu_icon(status_item, "person.circle.fill")
@@ -268,24 +318,23 @@ class CursorTrayApp(rumps.App):
         self.menu.add(header)
 
         if not profiles:
-            empty_item = rumps.MenuItem("  暂无保存的账号")
+            empty_item = rumps.MenuItem("暂无保存的账号")
             empty_item.set_callback(None)
             self.menu.add(empty_item)
         else:
             for p_name, p_data in profiles.items():
                 p_email = p_data.get("email", "")
-                p_remark = p_data.get("remark", "")
                 is_active = (
                     p_name == self.current_profile_name
                     or (p_email == self.current_email and bool(p_email))
                 )
 
-                remark_str = f" - {p_remark}" if p_remark else ""
-                item_title = f"  {p_name}: {p_email}{remark_str}"
+                if is_active:
+                    item_title = f"{p_name}: {p_email} (当前)"
+                else:
+                    item_title = f"{p_name}: {p_email}"
 
                 profile_menu = rumps.MenuItem(item_title)
-                if is_active:
-                    profile_menu.state = 1
 
                 # 子菜单项：切换
                 switch_item = rumps.MenuItem("切换至此账号")
@@ -293,7 +342,7 @@ class CursorTrayApp(rumps.App):
                 set_menu_icon(switch_item, "arrow.right.circle")
 
                 # 子菜单项：重命名
-                rename_item = rumps.MenuItem("重命名 / 修改备注")
+                rename_item = rumps.MenuItem("重命名")
                 rename_item.set_callback(self._make_rename_cb(p_name))
                 set_menu_icon(rename_item, "pencil")
 
@@ -347,6 +396,8 @@ class CursorTrayApp(rumps.App):
         set_menu_icon(quit_item, "xmark.circle")
         self.menu.add(quit_item)
 
+        self.refresh_status_bar()
+
     # ------------------------------------------------------------------
     #  回调工厂方法：使用 set_callback 确保 rumps 正确注册 action
     # ------------------------------------------------------------------
@@ -361,19 +412,18 @@ class CursorTrayApp(rumps.App):
         """
         def callback(sender):
             if profile_name == self.current_profile_name:
-                rumps.notification(
-                    title="CursorSwitcher",
-                    subtitle="无需切换",
-                    message=f"当前已处于 [{profile_name}]"
+                show_notification(
+                    "Cursor Switcher",
+                    f"当前已处于 [{profile_name}]",
                 )
                 return
 
             success = ProfileManager.switch_to_profile(profile_name, restart=True)
             if success:
-                rumps.notification(
-                    title="账号已切换",
-                    subtitle=f"已切换至 [{profile_name}]",
-                    message="Cursor 正在以新账号重新启动"
+                show_notification(
+                    "账号已切换",
+                    f"已切换至 [{profile_name}]",
+                    "Cursor 正在以新账号重新启动",
                 )
                 self.build_menu()
             else:
@@ -408,13 +458,12 @@ class CursorTrayApp(rumps.App):
             return
 
         p_data = profiles[old_name]
-        old_remark = p_data.get("remark", "")
 
         res_name = show_input_dialog(
             title=f"重命名 [{old_name}]",
             message=f"当前邮箱: {p_data.get('email')}\n请输入新名称:",
             default_text=old_name,
-            ok="下一步",
+            ok="保存",
             cancel="取消",
         )
         if not res_name.clicked:
@@ -425,22 +474,9 @@ class CursorTrayApp(rumps.App):
             show_alert("错误", "名称不能为空")
             return
 
-        res_remark = show_input_dialog(
-            title="修改备注",
-            message="请输入备注说明 (例如: 公司号/个人号):",
-            default_text=old_remark,
-            ok="保存",
-            cancel="跳过",
-        )
-        new_remark = res_remark.text.strip() if res_remark.clicked else old_remark
-
-        success = ProfileManager.rename_profile(old_name, new_name, new_remark)
+        success = ProfileManager.rename_profile(old_name, new_name)
         if success:
-            rumps.notification(
-                title="修改成功",
-                subtitle=f"[{new_name}] 已更新",
-                message=f"备注: {new_remark or '无'}"
-            )
+            show_notification("重命名成功", f"[{old_name}] 已改为 [{new_name}]")
             self.build_menu()
         else:
             show_alert("修改失败", "新名称已存在或操作异常")
@@ -474,11 +510,7 @@ class CursorTrayApp(rumps.App):
         )
         if confirmed:
             ProfileManager.delete_profile(profile_name)
-            rumps.notification(
-                title="删除成功",
-                subtitle=f"[{profile_name}] 已移除",
-                message=""
-            )
+            show_notification("删除成功", f"[{profile_name}] 已移除")
             self.build_menu()
 
     # ------------------------------------------------------------------
@@ -488,22 +520,14 @@ class CursorTrayApp(rumps.App):
     def on_refresh(self, sender):
         """刷新菜单状态。 @author ygw"""
         self.build_menu()
-        rumps.notification(
-            title="CursorSwitcher",
-            subtitle="状态已刷新",
-            message="已同步最新的登录状态与账号列表"
-        )
+        show_notification("Cursor Switcher", "状态已刷新")
 
     def on_sync_current_profile(self, sender):
         """同步当前凭据到已绑定的 Profile。 @author ygw"""
         if not self.current_profile_name:
             return
         ProfileManager.save_current_as_profile(self.current_profile_name)
-        rumps.notification(
-            title="凭据同步成功",
-            subtitle=f"已更新 [{self.current_profile_name}]",
-            message=""
-        )
+        show_notification("凭据同步成功", f"已更新 [{self.current_profile_name}]")
         self.build_menu()
 
     def on_save_current(self, sender):
@@ -532,11 +556,7 @@ class CursorTrayApp(rumps.App):
                 return
 
             ProfileManager.save_current_as_profile(p_name)
-            rumps.notification(
-                title="保存成功",
-                subtitle=f"[{p_name}] 已保存",
-                message=f"邮箱: {curr.get('email')}"
-            )
+            show_notification("保存成功", f"[{p_name}] 已保存", f"邮箱: {curr.get('email')}")
             self.build_menu()
 
     def on_login_new(self, sender):
@@ -555,10 +575,10 @@ class CursorTrayApp(rumps.App):
             CursorProcess.close()
             CursorAuth.clear_auth(generate_new_ids=True)
             CursorProcess.launch()
-            rumps.notification(
-                title="已重置登录状态",
-                subtitle="Cursor 已重新启动",
-                message="请在 Cursor 中登录新账号，完成后回到托盘保存。"
+            show_notification(
+                "已重置登录状态",
+                "Cursor 已重新启动",
+                "请在 Cursor 中登录新账号，完成后回到托盘保存。",
             )
             self.build_menu()
 
@@ -570,11 +590,7 @@ class CursorTrayApp(rumps.App):
         """重启 Cursor 客户端。 @author ygw"""
         CursorProcess.close()
         CursorProcess.launch()
-        rumps.notification(
-            title="CursorSwitcher",
-            subtitle="Cursor 已重启",
-            message=""
-        )
+        show_notification("Cursor Switcher", "Cursor 已重启")
         self.build_menu()
 
     def on_open_config_dir(self, sender):

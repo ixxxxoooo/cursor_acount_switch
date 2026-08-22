@@ -12,6 +12,12 @@ PROJECT_DIR="$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )"
 
 echo "⚡ 正在安装 Cursor Account Switcher 全局命令与托盘组件..."
 
+# 确保项目内图标资源存在
+if [ ! -f "$PROJECT_DIR/assets/cursor-app.icns" ] || [ ! -f "$PROJECT_DIR/assets/cursor-tray.png" ] || [ ! -f "$PROJECT_DIR/assets/cursor-tray@2x.png" ]; then
+    echo "📦 正在从本机 Cursor.app 提取原始图标到 assets/ ..."
+    python3 "$PROJECT_DIR/scripts/extract_icons.py" || true
+fi
+
 # 安装菜单栏所需轻量依赖 rumps
 if ! python3 -c "import rumps" >/dev/null 2>&1; then
     echo "📦 正在安装 macOS 菜单栏支持库 rumps..."
@@ -49,3 +55,4 @@ fi
 echo "✔ 安装成功！"
 echo "👉 请运行 'source $SHELL_RC' 或重启终端以生效。"
 echo "👉 之后可在任意路径下使用 'cs' 或 'cursor-switch' 命令。"
+echo "👉 启动托盘: cs tray -d"

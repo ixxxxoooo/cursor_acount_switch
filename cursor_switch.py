@@ -25,6 +25,16 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
+from i18n import (
+    LANGUAGE_NAMES,
+    SUPPORTED_LANGUAGES,
+    get_language,
+    get_language_name,
+    reload_language,
+    set_language,
+    t,
+)
+
 # ==================== 终端颜色与样式 ====================
 class Color:
     RESET = "\033[0m"
@@ -107,7 +117,7 @@ class CursorProcess:
         if not CursorProcess.is_running():
             return True
 
-        cprint("⏳ 检测到 Cursor 正在运行，正在关闭 Cursor 并等待完全退出...", Color.YELLOW)
+        cprint(t("closing_cursor"), Color.YELLOW)
         sys_name = CursorPath.get_system()
         try:
             if "darwin" in sys_name:
@@ -133,15 +143,15 @@ class CursorProcess:
 
             # 等待文件锁彻底释放
             time.sleep(0.6)
-            cprint("✔ Cursor 及后台子进程已完全关闭", Color.GREEN)
+            cprint(t("cursor_closed"), Color.GREEN)
             return True
         except Exception as e:
-            cprint(f"❌ 关闭 Cursor 失败: {e}", Color.RED)
+            cprint(t("close_failed", error=e), Color.RED)
             return False
 
     @staticmethod
     def launch():
-        cprint("🚀 正在重新启动 Cursor...", Color.CYAN)
+        cprint(t("launching_cursor"), Color.CYAN)
         sys_name = CursorPath.get_system()
         try:
             if "darwin" in sys_name:
@@ -150,10 +160,10 @@ class CursorProcess:
                 subprocess.Popen(["cmd", "/c", "start", "cursor"], shell=True)
             else:
                 subprocess.Popen(["cursor"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            cprint("✔ Cursor 已启动", Color.GREEN)
+            cprint(t("cursor_launched"), Color.GREEN)
             return True
         except Exception as e:
-            cprint(f"❌ 启动 Cursor 失败: {e}", Color.RED)
+            cprint(t("launch_failed", error=e), Color.RED)
             return False
 
 
@@ -211,7 +221,7 @@ class CursorAuth:
                 data[k] = v
             conn.close()
         except Exception as e:
-            cprint(f"⚠ 读取 state.vscdb 警告: {e}", Color.YELLOW)
+            cprint(t("warn_state_db", error=e), Color.YELLOW)
 
         # 读取 storage.json 中的机器码
         storage_json = CursorPath.get_storage_json()
@@ -304,7 +314,7 @@ class CursorAuth:
             with open(storage_json, "w", encoding="utf-8") as f:
                 json.dump(s_data, f, indent=4)
         except Exception as e:
-            cprint(f"⚠ 写入 storage.json 异常: {e}", Color.YELLOW)
+            cprint(t("warn_storage_json", error=e), Color.YELLOW)
 
     @staticmethod
     def clear_auth(generate_new_ids=True):
@@ -370,12 +380,12 @@ class ProfileManager:
     def save_current_as_profile(profile_name, remark=""):
         current = CursorAuth.get_current_auth()
         if not current or not current.get("has_token"):
-            cprint("❌ 当前 Cursor 尚未登录任何账号，无法保存！", Color.RED)
+            cprint(t("not_logged_in_cannot_save"), Color.RED)
             return False
 
         profiles = ProfileManager.load_profiles()
         profiles[profile_name] = {
-            "email": current.get("email") or "未知邮箱",
+            "email": current.get("email") or t("unknown_email"),
             "plan": current.get("plan") or "Free / Pro",
             "remark": remark,
             "saved_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -383,20 +393,20 @@ class ProfileManager:
             "telemetry": current.get("telemetry", {})
         }
         ProfileManager.save_profiles(profiles)
-        cprint(f"✔ 成功保存当前账号至 Profile: [{profile_name}] ({current.get('email')})", Color.GREEN, bold=True)
+        cprint(t("profile_saved", name=profile_name, email=current.get('email')), Color.GREEN, bold=True)
         return True
 
     @staticmethod
     def switch_to_profile(profile_name, restart=True):
         profiles = ProfileManager.load_profiles()
         if profile_name not in profiles:
-            cprint(f"❌ 找不到名为 [{profile_name}] 的 Profile！", Color.RED)
+            cprint(t("profile_not_found", name=profile_name), Color.RED)
             return False
 
         target = profiles[profile_name]
-        cprint(f"\n🔄 正在准备切换至 Profile: [{profile_name}]", Color.CYAN, bold=True)
-        cprint(f"   👤 账号邮箱: {target.get('email', '未知')}", Color.CYAN)
-        cprint(f"   🏷 备注说明: {target.get('remark') or '无'}", Color.CYAN)
+        cprint(t("switching_to", name=profile_name), Color.CYAN, bold=True)
+        cprint(t("switch_email", email=target.get('email', t('unknown_email_short'))), Color.CYAN)
+        cprint(t("switch_remark", remark=target.get('remark') or t('remark_none')), Color.CYAN)
 
         # 1. 安全关闭 Cursor
         CursorProcess.close()
@@ -407,24 +417,24 @@ class ProfileManager:
             telemetry_data=target.get("telemetry", {})
         )
 
-        cprint(f"✔ 账号凭据已成功写入数据库！", Color.GREEN)
+        cprint(t("credentials_written"), Color.GREEN)
 
         # 3. 重启 Cursor
         if restart:
             CursorProcess.launch()
 
-        cprint(f"🎉 切换完成！当前已登录为: {target.get('email')}\n", Color.GREEN, bold=True)
+        cprint(t("switch_done", email=target.get('email')), Color.GREEN, bold=True)
         return True
 
     @staticmethod
     def rename_profile(old_name, new_name, new_remark=None):
         profiles = ProfileManager.load_profiles()
         if old_name not in profiles:
-            cprint(f"❌ 找不到名为 [{old_name}] 的 Profile！", Color.RED)
+            cprint(t("profile_not_found", name=old_name), Color.RED)
             return False
 
         if old_name != new_name and new_name in profiles:
-            cprint(f"❌ 已存在名为 [{new_name}] 的 Profile，请使用其他名称！", Color.RED)
+            cprint(t("profile_exists", name=new_name), Color.RED)
             return False
 
         data = profiles.pop(old_name)
@@ -432,19 +442,19 @@ class ProfileManager:
             data["remark"] = new_remark
         profiles[new_name] = data
         ProfileManager.save_profiles(profiles)
-        cprint(f"✔ 成功将 Profile [{old_name}] 重命名为 [{new_name}]！", Color.GREEN, bold=True)
+        cprint(t("profile_renamed", old=old_name, new=new_name), Color.GREEN, bold=True)
         return True
 
     @staticmethod
     def delete_profile(profile_name):
         profiles = ProfileManager.load_profiles()
         if profile_name not in profiles:
-            cprint(f"❌ 找不到名为 [{profile_name}] 的 Profile！", Color.RED)
+            cprint(t("profile_not_found", name=profile_name), Color.RED)
             return False
 
         del profiles[profile_name]
         ProfileManager.save_profiles(profiles)
-        cprint(f"✔ 已删除 Profile: [{profile_name}]", Color.GREEN)
+        cprint(t("profile_deleted", name=profile_name), Color.GREEN)
         return True
 
 
@@ -452,8 +462,8 @@ class ProfileManager:
 def print_banner():
     print(f"{Color.CYAN}{Color.BOLD}")
     print("┌────────────────────────────────────────────────────────┐")
-    print("│         ⚡ Cursor Account Switcher (账号快速切换)        │")
-    print("│             安全 · 极速 · 随时切换 · 状态无损           │")
+    print(f"│         ⚡ {t('banner_title')}         │")
+    print(f"│             {t('banner_subtitle')}              │")
     print("└────────────────────────────────────────────────────────┘")
     print(f"{Color.RESET}")
 
@@ -461,12 +471,12 @@ def print_current_status():
     curr = CursorAuth.get_current_auth()
     print("-" * 58)
     if curr and curr.get("has_token"):
-        email = curr.get("email") or "（未同步邮箱）"
-        plan = curr.get("plan") or "未知套餐"
-        cprint(f"  ● 当前已登录账号: {email}", Color.GREEN, bold=True)
-        cprint(f"  ● 会员订阅类型  : {plan}", Color.WHITE)
+        email = curr.get("email") or t("email_unknown")
+        plan = curr.get("plan") or t("plan_unknown")
+        cprint(t("status_logged_in", email=email), Color.GREEN, bold=True)
+        cprint(t("status_plan", plan=plan), Color.WHITE)
     else:
-        cprint("  ○ 当前状态: 未登录任何账号", Color.YELLOW, bold=True)
+        cprint(t("status_not_logged_in"), Color.YELLOW, bold=True)
     print("-" * 58)
 
 def list_profiles_ui():
@@ -475,27 +485,27 @@ def list_profiles_ui():
     curr_email = curr.get("email", "") if curr else ""
 
     print("\n" + "=" * 58)
-    cprint("  📁 已保存的账号列表 (Profiles)", Color.CYAN, bold=True)
+    cprint(t("profiles_title"), Color.CYAN, bold=True)
     print("=" * 58)
 
     if not profiles:
-        cprint("  (暂无已保存的 Profile，请先保存或添加新账号)", Color.DIM)
+        cprint(t("no_profiles"), Color.DIM)
         print("=" * 58 + "\n")
         return
 
     for idx, (name, p) in enumerate(profiles.items(), 1):
-        email = p.get("email", "未知")
-        plan = p.get("plan", "标准")
+        email = p.get("email", t("unknown_email_short"))
+        plan = p.get("plan", t("plan_standard"))
         remark = f" ({p.get('remark')})" if p.get("remark") else ""
         saved_at = p.get("saved_at", "")
 
         is_active = (email == curr_email and bool(curr_email))
-        active_badge = f"{Color.GREEN} [当前生效] {Color.RESET}" if is_active else ""
+        active_badge = f"{Color.GREEN}{t('active_badge')}{Color.RESET}" if is_active else ""
         user_logo = "👑" if "pro" in str(plan).lower() else "👤"
 
         cprint(f"  [{idx}] {user_logo} {Color.BOLD}{name}{Color.RESET}{active_badge}")
-        print(f"      ✉ 邮箱: {email} | 订阅: {plan}{remark}")
-        print(f"      🕒 保存时间: {saved_at}")
+        cprint(t("profile_line", email=email, plan=plan, remark=remark))
+        print(f"      {t('saved_at_line', saved_at=saved_at)}")
     print("=" * 58 + "\n")
 
 def interactive_menu():
@@ -503,30 +513,31 @@ def interactive_menu():
         print_banner()
         print_current_status()
 
-        print(f"{Color.BOLD}请选择操作选项:{Color.RESET}")
-        print(f"  {Color.CYAN}1.{Color.RESET} 🔄 快速切换账号 (Switch Account)")
-        print(f"  {Color.CYAN}2.{Color.RESET} 💾 保存当前登录态为新 Profile (Save Current)")
-        print(f"  {Color.CYAN}3.{Color.RESET} 📋 查看所有已保存 Profile (List Profiles)")
-        print(f"  {Color.CYAN}4.{Color.RESET} 🆕 准备登录全新账号 (Clear & Login New)")
-        print(f"  {Color.CYAN}5.{Color.RESET} ✏️  重命名 Profile 或修改备注 (Rename / Edit)")
-        print(f"  {Color.CYAN}6.{Color.RESET} 🗑  删除指定 Profile (Delete Profile)")
-        print(f"  {Color.CYAN}7.{Color.RESET} 📦 备份与恢复管理 (Backups & Restore)")
-        print(f"  {Color.CYAN}8.{Color.RESET} 🖥  启动顶部菜单栏托盘 (Start Menu Bar Tray)")
-        print(f"  {Color.CYAN}0.{Color.RESET} 🚪 退出 (Exit)")
+        print(f"{Color.BOLD}{t('menu_prompt')}{Color.RESET}")
+        print(f"  {Color.CYAN}1.{Color.RESET} {t('menu_switch')}")
+        print(f"  {Color.CYAN}2.{Color.RESET} {t('menu_save')}")
+        print(f"  {Color.CYAN}3.{Color.RESET} {t('menu_list')}")
+        print(f"  {Color.CYAN}4.{Color.RESET} {t('menu_new')}")
+        print(f"  {Color.CYAN}5.{Color.RESET} {t('menu_rename')}")
+        print(f"  {Color.CYAN}6.{Color.RESET} {t('menu_delete')}")
+        print(f"  {Color.CYAN}7.{Color.RESET} {t('menu_backup')}")
+        print(f"  {Color.CYAN}8.{Color.RESET} {t('menu_tray')}")
+        print(f"  {Color.CYAN}9.{Color.RESET} {t('menu_lang')}")
+        print(f"  {Color.CYAN}0.{Color.RESET} {t('menu_exit')}")
         print("-" * 58)
 
-        choice = input(f"{Color.BOLD}请输入选项编号 [0-8]: {Color.RESET}").strip()
+        choice = input(f"{Color.BOLD}{t('input_choice')}{Color.RESET}").strip()
 
         if choice == "1":
             profiles = ProfileManager.load_profiles()
             if not profiles:
-                cprint("\n⚠ 暂无可切换的 Profile，请先使用选项 [2] 保存当前登录账号！\n", Color.YELLOW)
-                input("按回车键继续...")
+                cprint(t("no_profile_to_switch"), Color.YELLOW)
+                input(t("press_enter"))
                 continue
 
             list_profiles_ui()
             keys = list(profiles.keys())
-            val = input(f"{Color.BOLD}请输入要切换的 Profile 序号或名称 (输入 q 返回): {Color.RESET}").strip()
+            val = input(f"{Color.BOLD}{t('input_switch_target')}{Color.RESET}").strip()
             if val.lower() == "q" or not val:
                 continue
 
@@ -536,52 +547,52 @@ def interactive_menu():
             elif val in profiles:
                 target_name = val
             else:
-                cprint(f"❌ 无效的选择: {val}", Color.RED)
-                input("按回车键继续...")
+                cprint(t("invalid_choice", value=val), Color.RED)
+                input(t("press_enter"))
                 continue
 
             ProfileManager.switch_to_profile(target_name, restart=True)
-            input("按回车键继续...")
+            input(t("press_enter"))
 
         elif choice == "2":
             curr = CursorAuth.get_current_auth()
             if not curr or not curr.get("has_token"):
-                cprint("\n❌ 当前 Cursor 未登录任何账号，无法保存！请先在 Cursor 中登录账号。\n", Color.RED)
-                input("按回车键继续...")
+                cprint(t("not_logged_in_prompt"), Color.RED)
+                input(t("press_enter"))
                 continue
 
             suggest_name = curr.get("email", "").split("@")[0] or "account1"
-            name = input(f"{Color.BOLD}请输入该 Profile 的名称 (默认: {suggest_name}): {Color.RESET}").strip() or suggest_name
-            remark = input(f"{Color.BOLD}请输入备注说明 (选填，如: 公司号/个人号): {Color.RESET}").strip()
-            
+            name = input(f"{Color.BOLD}{t('input_profile_name', name=suggest_name)}{Color.RESET}").strip() or suggest_name
+            remark = input(f"{Color.BOLD}{t('input_remark')}{Color.RESET}").strip()
+
             ProfileManager.save_current_as_profile(name, remark)
-            input("\n按回车键继续...")
+            input(t("press_enter"))
 
         elif choice == "3":
             list_profiles_ui()
-            input("按回车键继续...")
+            input(t("press_enter"))
 
         elif choice == "4":
-            cprint("\n💡 提示：该操作将清空当前的登录凭据并自动重启 Cursor，以便您在弹出的 Cursor 窗口中登录新账号。", Color.YELLOW)
-            confirm = input(f"{Color.BOLD}是否继续？(y/N): {Color.RESET}").strip().lower()
+            cprint(t("new_account_hint"), Color.YELLOW)
+            confirm = input(f"{Color.BOLD}{t('confirm_prompt')}{Color.RESET}").strip().lower()
             if confirm == "y":
                 CursorProcess.close()
                 CursorAuth.clear_auth(generate_new_ids=True)
-                cprint("✔ 已重置登录态与设备指纹！", Color.GREEN)
+                cprint(t("auth_reset_done"), Color.GREEN)
                 CursorProcess.launch()
-                cprint("\n👉 请在已启动的 Cursor 中登录您的新账号。", Color.CYAN, bold=True)
-                cprint("👉 登录成功后，回到本工具使用选项 [2] 即可将新账号保存为 Profile！\n", Color.CYAN)
-            input("按回车键继续...")
+                cprint(t("login_in_cursor"), Color.CYAN, bold=True)
+                cprint(t("save_after_login"), Color.CYAN)
+            input(t("press_enter"))
 
         elif choice == "5":
             list_profiles_ui()
             profiles = ProfileManager.load_profiles()
             if not profiles:
-                input("按回车键继续...")
+                input(t("press_enter"))
                 continue
 
             keys = list(profiles.keys())
-            val = input(f"{Color.BOLD}请输入要重命名的 Profile 序号或旧名称 (输入 q 返回): {Color.RESET}").strip()
+            val = input(f"{Color.BOLD}{t('input_rename_target')}{Color.RESET}").strip()
             if val.lower() == "q" or not val:
                 continue
 
@@ -591,28 +602,28 @@ def interactive_menu():
             elif val in profiles:
                 old_name = val
             else:
-                cprint(f"❌ 无效的输入: {val}", Color.RED)
-                input("按回车键继续...")
+                cprint(t("invalid_choice", value=val), Color.RED)
+                input(t("press_enter"))
                 continue
 
             old_remark = profiles[old_name].get("remark", "")
-            new_name = input(f"{Color.BOLD}请输入新名称 (当前: {old_name}): {Color.RESET}").strip() or old_name
-            new_remark = input(f"{Color.BOLD}请输入新备注 (当前: {old_remark or '无'}，直接回车保持不变): {Color.RESET}").strip()
+            new_name = input(f"{Color.BOLD}{t('input_new_name', name=old_name)}{Color.RESET}").strip() or old_name
+            new_remark = input(f"{Color.BOLD}{t('input_new_remark', remark=old_remark or t('remark_none'))}{Color.RESET}").strip()
             if new_remark == "":
                 new_remark = old_remark
 
             ProfileManager.rename_profile(old_name, new_name, new_remark)
-            input("\n按回车键继续...")
+            input(t("press_enter"))
 
         elif choice == "6":
             list_profiles_ui()
             profiles = ProfileManager.load_profiles()
             if not profiles:
-                input("按回车键继续...")
+                input(t("press_enter"))
                 continue
-            
+
             keys = list(profiles.keys())
-            val = input(f"{Color.BOLD}请输入要删除的 Profile 序号或名称 (输入 q 返回): {Color.RESET}").strip()
+            val = input(f"{Color.BOLD}{t('input_delete_target')}{Color.RESET}").strip()
             if val.lower() == "q" or not val:
                 continue
 
@@ -622,36 +633,36 @@ def interactive_menu():
             elif val in profiles:
                 target_name = val
             else:
-                cprint(f"❌ 无效的输入: {val}", Color.RED)
-                input("按回车键继续...")
+                cprint(t("invalid_choice", value=val), Color.RED)
+                input(t("press_enter"))
                 continue
 
-            confirm = input(f"确认删除 Profile [{target_name}] 吗？(y/N): ").strip().lower()
+            confirm = input(f"{t('confirm_delete', name=target_name)}").strip().lower()
             if confirm == "y":
                 ProfileManager.delete_profile(target_name)
-            input("按回车键继续...")
+            input(t("press_enter"))
 
         elif choice == "7":
             backups_dir = CursorPath.get_app_data_dir() / "backups"
             backups = sorted([d for d in backups_dir.iterdir() if d.is_dir()], reverse=True)
             print("\n" + "=" * 58)
-            cprint("  📦 历史备份列表 (最近 10 次)", Color.CYAN, bold=True)
+            cprint(t("backup_history"), Color.CYAN, bold=True)
             print("=" * 58)
             if not backups:
-                cprint("  (暂无备份记录)", Color.DIM)
+                cprint(t("no_backups"), Color.DIM)
             else:
                 for idx, b in enumerate(backups[:10], 1):
                     print(f"  [{idx}] {b.name}")
             print("-" * 58)
-            print("  [B] 立即新建手动备份")
-            print("  [R] 从备份恢复")
-            print("  [Q] 返回主菜单")
-            sub = input(f"{Color.BOLD}请选择: {Color.RESET}").strip().lower()
+            print(t("backup_new"))
+            print(t("backup_restore"))
+            print(t("backup_back"))
+            sub = input(f"{Color.BOLD}{t('input_select')}{Color.RESET}").strip().lower()
             if sub == "b":
                 b_dir = CursorAuth.backup()
-                cprint(f"✔ 备份成功: {b_dir.name}", Color.GREEN)
+                cprint(t("backup_ok", name=b_dir.name), Color.GREEN)
             elif sub == "r" and backups:
-                r_idx = input("请输入要恢复的备份编号 [1-10]: ").strip()
+                r_idx = input(f"{t('input_restore_index')}").strip()
                 if r_idx.isdigit() and 1 <= int(r_idx) <= min(10, len(backups)):
                     target_b = backups[int(r_idx) - 1]
                     CursorProcess.close()
@@ -661,68 +672,87 @@ def interactive_menu():
                         shutil.copy2(s_db, CursorPath.get_state_db())
                     if s_json.exists():
                         shutil.copy2(s_json, CursorPath.get_storage_json())
-                    cprint(f"✔ 已从备份 [{target_b.name}] 成功恢复！", Color.GREEN)
+                    cprint(t("restore_ok", name=target_b.name), Color.GREEN)
                     CursorProcess.launch()
-            input("\n按回车键继续...")
+            input(t("press_enter"))
 
         elif choice == "8":
             tray_script = Path(__file__).parent / "menu_bar.py"
-            cprint("\n🖥 正在启动 macOS 顶部菜单栏托盘应用...", Color.CYAN, bold=True)
+            cprint(t("tray_starting"), Color.CYAN, bold=True)
             subprocess.Popen([sys.executable, str(tray_script)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            cprint("✔ 已在后台启动！请查看屏幕右上角状态栏中的 ⚡ Cursor 图标。\n", Color.GREEN)
-            input("按回车键继续...")
+            cprint(t("tray_started"), Color.GREEN)
+            input(t("press_enter"))
+
+        elif choice == "9":
+            cprint(t("lang_title"), Color.CYAN, bold=True)
+            cprint(t("lang_current", name=get_language_name()), Color.WHITE)
+            print(f"  {t('lang_choice')}")
+            sub = input(f"{Color.BOLD}{t('input_select')}{Color.RESET}").strip().lower()
+            if sub == "1":
+                if set_language("en"):
+                    reload_language()
+                    cprint(t("lang_changed", name=get_language_name()), Color.GREEN, bold=True)
+            elif sub == "2":
+                if set_language("zh"):
+                    reload_language()
+                    cprint(t("lang_changed", name=get_language_name()), Color.GREEN, bold=True)
+            input(t("press_enter"))
 
         elif choice == "0":
-            cprint("\n👋 感谢使用，再见！\n", Color.CYAN)
+            cprint(t("goodbye"), Color.CYAN)
             break
         else:
-            cprint("❌ 无效的输入，请重新输入！", Color.RED)
+            cprint(t("invalid_input"), Color.RED)
             time.sleep(0.5)
 
 
 # ==================== CLI 命令行参数解析 ====================
 def main():
     parser = argparse.ArgumentParser(
-        description="Cursor Account Switcher - 极速安全的 Cursor 多账号切换工具",
+        description=t("cli_description"),
         formatter_class=argparse.RawTextHelpFormatter
     )
-    subparsers = parser.add_subparsers(dest="command", help="子命令")
+    subparsers = parser.add_subparsers(dest="command", help="subcommand")
 
     # current
-    subparsers.add_parser("current", help="查看当前登录的账号信息")
+    subparsers.add_parser("current", help=t("cmd_current_help"))
 
     # list
-    subparsers.add_parser("list", help="列出所有已保存的 Profile")
+    subparsers.add_parser("list", help=t("cmd_list_help"))
 
     # save
-    p_save = subparsers.add_parser("save", help="将当前登录态保存为 Profile")
-    p_save.add_argument("name", help="Profile 名称 (例如 work, personal)")
-    p_save.add_argument("-m", "--remark", default="", help="备注说明")
+    p_save = subparsers.add_parser("save", help=t("cmd_save_help"))
+    p_save.add_argument("name", help=t("cmd_save_name_help"))
+    p_save.add_argument("-m", "--remark", default="", help=t("cmd_save_remark_help"))
 
     # use / switch
-    p_use = subparsers.add_parser("use", aliases=["switch"], help="切换至指定的 Profile")
-    p_use.add_argument("name", help="Profile 名称")
-    p_use.add_argument("--no-restart", action="store_true", help="切换后不自动重启 Cursor")
+    p_use = subparsers.add_parser("use", aliases=["switch"], help=t("cmd_use_help"))
+    p_use.add_argument("name", help=t("cmd_use_name_help"))
+    p_use.add_argument("--no-restart", action="store_true", help=t("cmd_use_norestart_help"))
 
     # rename / mv
-    p_ren = subparsers.add_parser("rename", aliases=["mv"], help="重命名指定的 Profile 或修改备注")
-    p_ren.add_argument("old_name", help="原 Profile 名称")
-    p_ren.add_argument("new_name", help="新 Profile 名称")
-    p_ren.add_argument("-m", "--remark", default=None, help="新备注说明")
+    p_ren = subparsers.add_parser("rename", aliases=["mv"], help=t("cmd_rename_help"))
+    p_ren.add_argument("old_name", help=t("cmd_rename_old_help"))
+    p_ren.add_argument("new_name", help=t("cmd_rename_new_help"))
+    p_ren.add_argument("-m", "--remark", default=None, help=t("cmd_rename_remark_help"))
 
     # delete / rm
-    p_del = subparsers.add_parser("delete", aliases=["rm"], help="删除指定的 Profile")
-    p_del.add_argument("name", help="Profile 名称")
+    p_del = subparsers.add_parser("delete", aliases=["rm"], help=t("cmd_delete_help"))
+    p_del.add_argument("name", help=t("cmd_delete_name_help"))
 
     # new / clear
-    p_new = subparsers.add_parser("new", help="清理当前登录态并重启 Cursor 以便登录新账号")
+    p_new = subparsers.add_parser("new", help=t("cmd_new_help"))
 
     # backup
-    subparsers.add_parser("backup", help="手动创建当前认证数据库备份")
+    subparsers.add_parser("backup", help=t("cmd_backup_help"))
 
     # tray / gui
-    p_tray = subparsers.add_parser("tray", aliases=["gui", "bar"], help="启动 macOS 菜单栏托盘应用")
-    p_tray.add_argument("-d", "--daemon", action="store_true", help="在后台守护进程运行托盘程序")
+    p_tray = subparsers.add_parser("tray", aliases=["gui", "bar"], help=t("cmd_tray_help"))
+    p_tray.add_argument("-d", "--daemon", action="store_true", help=t("cmd_tray_daemon_help"))
+
+    # lang
+    p_lang = subparsers.add_parser("lang", help=t("cmd_lang_help"))
+    p_lang.add_argument("target", nargs="?", default=None, help=t("cmd_lang_target_help"))
 
     args = parser.parse_args()
 
@@ -748,20 +778,34 @@ def main():
     elif cmd == "new":
         CursorProcess.close()
         CursorAuth.clear_auth(generate_new_ids=True)
-        cprint("✔ 已重置登录态与设备指纹！", Color.GREEN)
+        cprint(t("auth_reset_done"), Color.GREEN)
         CursorProcess.launch()
-        cprint("👉 请在打开的 Cursor 窗口中登录新账号，登录完成后使用 'cursor-switch save <name>' 保存！", Color.CYAN)
+        cprint(t("cli_login_after_new"), Color.CYAN)
     elif cmd == "backup":
         b_dir = CursorAuth.backup()
-        cprint(f"✔ 备份成功: {b_dir}", Color.GREEN)
+        cprint(t("backup_ok", name=b_dir), Color.GREEN)
+    elif cmd == "lang":
+        if args.target:
+            if set_language(args.target):
+                reload_language()
+                cprint(t("lang_changed", name=get_language_name()), Color.GREEN, bold=True)
+            else:
+                cprint(t("lang_unsupported", lang=args.target, available=", ".join(SUPPORTED_LANGUAGES)), Color.RED)
+        else:
+            cprint(t("lang_current", name=get_language_name()), Color.WHITE, bold=True)
+            print(t("lang_usage"))
+            print(t("lang_list"))
+            for code in SUPPORTED_LANGUAGES:
+                marker = " *" if code == get_language() else ""
+                print(f"  - {code}: {LANGUAGE_NAMES.get(code, code)}{marker}")
     elif cmd in ("tray", "gui", "bar"):
         tray_script = Path(__file__).parent / "menu_bar.py"
         if args.daemon:
             subprocess.Popen([sys.executable, str(tray_script)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            cprint("✔ macOS 顶部菜单栏托盘程序已在后台启动！", Color.GREEN, bold=True)
-            cprint("👉 请查看屏幕右上角状态栏中的 👤 Cursor 图标。", Color.CYAN)
+            cprint(t("tray_daemon_started"), Color.GREEN, bold=True)
+            cprint(t("tray_icon_hint"), Color.CYAN)
         else:
-            cprint("👤 正在启动 macOS 顶部菜单栏托盘应用（按 Ctrl+C 可停止，或使用 'cs tray -d' 后台启动）...", Color.CYAN)
+            cprint(t("tray_launch_hint"), Color.CYAN)
             subprocess.run([sys.executable, str(tray_script)])
 
 

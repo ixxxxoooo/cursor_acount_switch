@@ -19,6 +19,7 @@ from cursor_switch import (
     CursorProcess,
     CursorPath
 )
+from i18n import get_language, get_language_name, reload_language, set_language, t
 from icon_assets import resolve_tray_icon_path, resolve_notification_icon_path
 
 try:
@@ -29,7 +30,7 @@ except ImportError:
 try:
     import rumps
 except ImportError:
-    print("缺少 rumps 库，正在尝试自动安装...")
+    print(t("missing_rumps"))
     subprocess.run([sys.executable, "-m", "pip", "install", "rumps"])
     import rumps
 
@@ -84,7 +85,7 @@ class InputResponse:
         self.text = text
 
 
-def show_input_dialog(title, message, default_text="", ok="确定", cancel="取消"):
+def show_input_dialog(title, message, default_text="", ok=None, cancel=None):
     """
     通过 macOS 原生 AppleScript 弹窗获取文本输入。
     解决 pyenv 等非 framework 版 Python 下 rumps.Window 无法键盘输入的问题。
@@ -94,10 +95,14 @@ def show_input_dialog(title, message, default_text="", ok="确定", cancel="取�
     @param title: 弹窗标题
     @param message: 提示信息
     @param default_text: 输入框默认文本
-    @param ok: 确认按钮文案
-    @param cancel: 取消按钮文案
+    @param ok: 确认按钮文案（默认取当前语言）
+    @param cancel: 取消按钮文案（默认取当前语言）
     @return: InputResponse 对象
     """
+    if ok is None:
+        ok = t("dlg_ok")
+    if cancel is None:
+        cancel = t("dlg_cancel")
     escaped_msg = message.replace("\\", "\\\\").replace('"', '\\"')
     escaped_default = default_text.replace("\\", "\\\\").replace('"', '\\"')
     escaped_title = title.replace("\\", "\\\\").replace('"', '\\"')
@@ -134,17 +139,21 @@ end tell
         return InputResponse(False, "")
 
 
-def show_confirm_dialog(title, message, ok="确定", cancel="取消"):
+def show_confirm_dialog(title, message, ok=None, cancel=None):
     """
     通过 macOS 原生 AppleScript 弹出确认对话框（无输入框）。
 
     @author ygw
     @param title: 弹窗标题
     @param message: 提示信息
-    @param ok: 确认按钮文案
-    @param cancel: 取消按钮文案
+    @param ok: 确认按钮文案（默认取当前语言）
+    @param cancel: 取消按钮文案（默认取当前语言）
     @return: True 表示点击了确认按钮
     """
+    if ok is None:
+        ok = t("dlg_ok")
+    if cancel is None:
+        cancel = t("dlg_cancel")
     escaped_msg = message.replace("\\", "\\\\").replace('"', '\\"')
     escaped_title = title.replace("\\", "\\\\").replace('"', '\\"')
     escaped_ok = ok.replace("\\", "\\\\").replace('"', '\\"')
@@ -168,21 +177,25 @@ end tell
         return False
 
 
-def show_alert(title, message):
+def show_alert(title, message, ok=None):
     """
     通过 macOS 原生 AppleScript 弹出提示框（仅一个确定按钮）。
 
     @author ygw
     @param title: 弹窗标题
     @param message: 提示信息
+    @param ok: 确定按钮文案（默认取当前语言）
     """
+    if ok is None:
+        ok = t("dlg_ok")
     escaped_msg = message.replace("\\", "\\\\").replace('"', '\\"')
     escaped_title = title.replace("\\", "\\\\").replace('"', '\\"')
+    escaped_ok = ok.replace("\\", "\\\\").replace('"', '\\"')
 
     script = f'''
 tell application "System Events"
     activate
-    display dialog "{escaped_msg}" with title "{escaped_title}" buttons {{"确定"}} default button "确定"
+    display dialog "{escaped_msg}" with title "{escaped_title}" buttons {{"{escaped_ok}"}} default button "{escaped_ok}"
 end tell
 '''
     try:
@@ -305,8 +318,8 @@ class CursorTrayApp(rumps.App):
 
         # ---- 当前状态 ----
         if curr and curr.get("has_token"):
-            self.current_email = curr.get("email") or "已登录"
-            plan = curr.get("plan") or "标准"
+            self.current_email = curr.get("email") or t("tray_logged_in")
+            plan = curr.get("plan") or t("plan_standard")
 
             matched_name = ""
             for p_name, p_data in profiles.items():
@@ -318,15 +331,15 @@ class CursorTrayApp(rumps.App):
             if matched_name:
                 self.title = matched_name
             else:
-                user_prefix = self.current_email.split("@")[0] if "@" in self.current_email else "已登录"
+                user_prefix = self.current_email.split("@")[0] if "@" in self.current_email else t("tray_logged_in")
                 self.title = user_prefix
 
-            status_title = f"当前: {self.current_email} [{plan}]"
+            status_title = t("tray_current", email=self.current_email, plan=plan)
         else:
             self.current_email = ""
             self.current_profile_name = ""
-            status_title = "当前: 未登录"
-            self.title = "未登录"
+            status_title = t("tray_current_not_logged")
+            self.title = t("tray_not_logged")
 
         status_item = rumps.MenuItem(status_title, callback=self.on_refresh)
         set_menu_icon(status_item, "person.circle.fill")
@@ -334,13 +347,13 @@ class CursorTrayApp(rumps.App):
         self.menu.add(rumps.separator)
 
         # ---- 账号列表区 ----
-        header = rumps.MenuItem("账号列表")
+        header = rumps.MenuItem(t("tray_accounts_header"))
         header.set_callback(None)
         set_menu_icon(header, "person.2")
         self.menu.add(header)
 
         if not profiles:
-            empty_item = rumps.MenuItem("暂无保存的账号")
+            empty_item = rumps.MenuItem(t("tray_no_accounts"))
             empty_item.set_callback(None)
             self.menu.add(empty_item)
         else:
@@ -358,17 +371,17 @@ class CursorTrayApp(rumps.App):
                     set_menu_icon(profile_menu, "checkmark.circle.fill")
 
                 # 子菜单项：切换
-                switch_item = rumps.MenuItem("切换至此账号")
+                switch_item = rumps.MenuItem(t("tray_switch"))
                 switch_item.set_callback(self._make_switch_cb(p_name))
                 set_menu_icon(switch_item, "arrow.right.circle")
 
                 # 子菜单项：重命名
-                rename_item = rumps.MenuItem("重命名")
+                rename_item = rumps.MenuItem(t("tray_rename"))
                 rename_item.set_callback(self._make_rename_cb(p_name))
                 set_menu_icon(rename_item, "pencil")
 
                 # 子菜单项：删除
-                delete_item = rumps.MenuItem("删除此账号")
+                delete_item = rumps.MenuItem(t("tray_delete"))
                 delete_item.set_callback(self._make_delete_cb(p_name))
                 set_menu_icon(delete_item, "trash")
 
@@ -381,43 +394,78 @@ class CursorTrayApp(rumps.App):
         self.menu.add(rumps.separator)
 
         # ---- 操作区 ----
-        save_item = rumps.MenuItem("保存当前账号", callback=self.on_save_current)
+        save_item = rumps.MenuItem(t("tray_save_current"), callback=self.on_save_current)
         set_menu_icon(save_item, "square.and.arrow.down")
         self.menu.add(save_item)
 
         if self.current_profile_name:
             sync_item = rumps.MenuItem(
-                f"同步 [{self.current_profile_name}] 凭据",
+                t("tray_sync", name=self.current_profile_name),
                 callback=self.on_sync_current_profile
             )
             set_menu_icon(sync_item, "arrow.triangle.2.circlepath")
             self.menu.add(sync_item)
 
-        login_item = rumps.MenuItem("登录新账号", callback=self.on_login_new)
+        login_item = rumps.MenuItem(t("tray_login_new"), callback=self.on_login_new)
         set_menu_icon(login_item, "person.badge.plus")
         self.menu.add(login_item)
 
         self.menu.add(rumps.separator)
 
-        launch_item = rumps.MenuItem("启动 Cursor", callback=self.on_launch_cursor)
+        launch_item = rumps.MenuItem(t("tray_launch"), callback=self.on_launch_cursor)
         set_menu_icon(launch_item, "power")
         self.menu.add(launch_item)
 
-        restart_item = rumps.MenuItem("重启 Cursor", callback=self.on_restart_cursor)
+        restart_item = rumps.MenuItem(t("tray_restart"), callback=self.on_restart_cursor)
         set_menu_icon(restart_item, "arrow.clockwise")
         self.menu.add(restart_item)
 
-        config_item = rumps.MenuItem("打开配置目录", callback=self.on_open_config_dir)
+        config_item = rumps.MenuItem(t("tray_open_config"), callback=self.on_open_config_dir)
         set_menu_icon(config_item, "folder")
         self.menu.add(config_item)
 
         self.menu.add(rumps.separator)
 
-        quit_item = rumps.MenuItem("退出", callback=self.on_quit)
+        lang_menu = rumps.MenuItem(t("menu_lang"))
+        set_menu_icon(lang_menu, "globe")
+        self._build_lang_submenu(lang_menu)
+        self.menu.add(lang_menu)
+
+        quit_item = rumps.MenuItem(t("tray_quit"), callback=self.on_quit)
         set_menu_icon(quit_item, "xmark.circle")
         self.menu.add(quit_item)
 
         self.refresh_status_bar()
+
+    def _build_lang_submenu(self, parent_item):
+        """
+        构建语言切换子菜单。
+
+        @author ygw
+        @param parent_item: 语言菜单父项
+        """
+        current_lang = get_language()
+        for code in ("en", "zh"):
+            label = t("lang_name_label", name="English" if code == "en" else "简体中文")
+            item = rumps.MenuItem(label, callback=self._make_lang_cb(code))
+            if code == current_lang:
+                set_menu_icon(item, "checkmark")
+            parent_item.add(item)
+
+    def _make_lang_cb(self, lang):
+        """
+        生成语言切换回调函数。
+
+        @author ygw
+        @param lang: 目标语言代码 (en / zh)
+        @return: 回调函数
+        """
+        def callback(sender):
+            if set_language(lang):
+                reload_language()
+                show_notification(t("lang_title"), t("lang_changed", name=get_language_name()))
+                self.build_menu()
+        return callback
 
     # ------------------------------------------------------------------
     #  回调工厂方法：使用 set_callback 确保 rumps 正确注册 action
@@ -434,21 +482,21 @@ class CursorTrayApp(rumps.App):
         def callback(sender):
             if profile_name == self.current_profile_name:
                 show_notification(
-                    "Cursor Switcher",
-                    f"当前已处于 [{profile_name}]",
+                    t("app_name"),
+                    t("notif_already_active", name=profile_name),
                 )
                 return
 
             success = ProfileManager.switch_to_profile(profile_name, restart=True)
             if success:
                 show_notification(
-                    "账号已切换",
-                    f"已切换至 [{profile_name}]",
-                    "Cursor 正在以新账号重新启动",
+                    t("notif_switched_title"),
+                    t("notif_switched_body", name=profile_name),
+                    t("notif_switched_msg"),
                 )
                 self.build_menu()
             else:
-                show_alert("切换失败", f"无法切换至 [{profile_name}]，请检查终端日志。")
+                show_alert(t("alert_switch_failed"), t("alert_switch_failed_msg", name=profile_name))
         return callback
 
     def _make_rename_cb(self, old_name):
@@ -475,32 +523,32 @@ class CursorTrayApp(rumps.App):
         """
         profiles = ProfileManager.load_profiles()
         if old_name not in profiles:
-            show_alert("错误", f"Profile [{old_name}] 不存在")
+            show_alert(t("alert_error"), t("alert_profile_not_exist", name=old_name))
             return
 
         p_data = profiles[old_name]
 
         res_name = show_input_dialog(
-            title=f"重命名 [{old_name}]",
-            message=f"当前邮箱: {p_data.get('email')}\n请输入新名称:",
+            title=t("dlg_rename_title", name=old_name),
+            message=t("dlg_rename_msg", email=p_data.get('email')),
             default_text=old_name,
-            ok="保存",
-            cancel="取消",
+            ok=t("dlg_save"),
+            cancel=t("dlg_cancel"),
         )
         if not res_name.clicked:
             return
 
         new_name = res_name.text.strip()
         if not new_name:
-            show_alert("错误", "名称不能为空")
+            show_alert(t("alert_error"), t("alert_name_empty"))
             return
 
         success = ProfileManager.rename_profile(old_name, new_name)
         if success:
-            show_notification("重命名成功", f"[{old_name}] 已改为 [{new_name}]")
+            show_notification(t("notif_rename_title"), t("notif_rename_body", old=old_name, new=new_name))
             self.build_menu()
         else:
-            show_alert("修改失败", "新名称已存在或操作异常")
+            show_alert(t("alert_rename_failed"), t("alert_rename_failed_msg"))
 
     def _make_delete_cb(self, profile_name):
         """
@@ -524,14 +572,14 @@ class CursorTrayApp(rumps.App):
         @param profile_name: 待删除的 Profile 名称
         """
         confirmed = show_confirm_dialog(
-            title="删除确认",
-            message=f"确定删除 [{profile_name}] 吗？\n删除后无法通过托盘切换到该账号。",
-            ok="删除",
-            cancel="取消"
+            title=t("dlg_delete_title"),
+            message=t("dlg_delete_msg", name=profile_name),
+            ok=t("dlg_delete_btn"),
+            cancel=t("dlg_cancel")
         )
         if confirmed:
             ProfileManager.delete_profile(profile_name)
-            show_notification("删除成功", f"[{profile_name}] 已移除")
+            show_notification(t("notif_delete_title"), t("notif_delete_body", name=profile_name))
             self.build_menu()
 
     # ------------------------------------------------------------------
@@ -541,14 +589,14 @@ class CursorTrayApp(rumps.App):
     def on_refresh(self, sender):
         """刷新菜单状态。 @author ygw"""
         self.build_menu()
-        show_notification("Cursor Switcher", "状态已刷新")
+        show_notification(t("app_name"), t("notif_status_refreshed"))
 
     def on_sync_current_profile(self, sender):
         """同步当前凭据到已绑定的 Profile。 @author ygw"""
         if not self.current_profile_name:
             return
         ProfileManager.save_current_as_profile(self.current_profile_name)
-        show_notification("凭据同步成功", f"已更新 [{self.current_profile_name}]")
+        show_notification(t("notif_sync_title"), t("notif_sync_body", name=self.current_profile_name))
         self.build_menu()
 
     def on_save_current(self, sender):
@@ -559,25 +607,25 @@ class CursorTrayApp(rumps.App):
         """实际执行保存操作（子线程）。 @author ygw"""
         curr = CursorAuth.get_current_auth()
         if not curr or not curr.get("has_token"):
-            show_alert("无法保存", "当前 Cursor 未检测到有效登录态，请先在 Cursor 中登录。")
+            show_alert(t("alert_save_failed"), t("alert_save_failed_msg"))
             return
 
         default_name = curr.get("email", "").split("@")[0] or "account"
         response = show_input_dialog(
-            title="保存当前账号",
-            message=f"当前账号: {curr.get('email')}\n请输入 Profile 别名:",
+            title=t("dlg_save_title"),
+            message=t("dlg_save_msg", email=curr.get('email')),
             default_text=default_name,
-            ok="保存",
-            cancel="取消",
+            ok=t("dlg_save"),
+            cancel=t("dlg_cancel"),
         )
         if response.clicked:
             p_name = response.text.strip()
             if not p_name:
-                show_alert("错误", "名称不能为空")
+                show_alert(t("alert_error"), t("alert_name_empty"))
                 return
 
             ProfileManager.save_current_as_profile(p_name)
-            show_notification("保存成功", f"[{p_name}] 已保存", f"邮箱: {curr.get('email')}")
+            show_notification(t("notif_save_title"), t("notif_save_body", name=p_name), t("notif_save_msg", email=curr.get('email')))
             self.build_menu()
 
     def on_login_new(self, sender):
@@ -587,19 +635,19 @@ class CursorTrayApp(rumps.App):
     def _do_login_new(self):
         """实际执行登录新账号的操作（子线程）。 @author ygw"""
         confirmed = show_confirm_dialog(
-            title="登录新账号",
-            message="该操作将清理当前登录凭据并重启 Cursor，以便登录新账号。\n\n是否继续？",
-            ok="继续",
-            cancel="取消"
+            title=t("dlg_login_title"),
+            message=t("dlg_login_msg"),
+            ok=t("dlg_login_continue"),
+            cancel=t("dlg_cancel")
         )
         if confirmed:
             CursorProcess.close()
             CursorAuth.clear_auth(generate_new_ids=True)
             CursorProcess.launch()
             show_notification(
-                "已重置登录状态",
-                "Cursor 已重新启动",
-                "请在 Cursor 中登录新账号，完成后回到托盘保存。",
+                t("notif_reset_title"),
+                t("notif_reset_body"),
+                t("notif_reset_msg"),
             )
             self.build_menu()
 
@@ -611,7 +659,7 @@ class CursorTrayApp(rumps.App):
         """重启 Cursor 客户端。 @author ygw"""
         CursorProcess.close()
         CursorProcess.launch()
-        show_notification("Cursor Switcher", "Cursor 已重启")
+        show_notification(t("app_name"), t("notif_cursor_restarted"))
         self.build_menu()
 
     def on_open_config_dir(self, sender):

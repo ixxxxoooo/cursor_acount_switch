@@ -161,6 +161,7 @@ TRANSLATIONS = {
         "tray_launch": "Launch Cursor",
         "tray_restart": "Restart Cursor",
         "tray_open_config": "Open config directory",
+        "tray_lang": "Language settings (Language)",
         "tray_quit": "Quit",
         # ---------- 托盘弹窗与通知 ----------
         "dlg_ok": "OK",
@@ -344,6 +345,7 @@ TRANSLATIONS = {
         "tray_launch": "启动 Cursor",
         "tray_restart": "重启 Cursor",
         "tray_open_config": "打开配置目录",
+        "tray_lang": "语言设置 (Language)",
         "tray_quit": "退出",
         # ---------- 托盘弹窗与通知 ----------
         "dlg_ok": "确定",

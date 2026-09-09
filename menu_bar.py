@@ -426,7 +426,7 @@ class CursorTrayApp(rumps.App):
 
         self.menu.add(rumps.separator)
 
-        lang_menu = rumps.MenuItem(t("menu_lang"))
+        lang_menu = rumps.MenuItem(t("tray_lang"))
         set_menu_icon(lang_menu, "globe")
         self._build_lang_submenu(lang_menu)
         self.menu.add(lang_menu)

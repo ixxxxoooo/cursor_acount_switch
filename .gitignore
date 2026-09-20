@@ -41,6 +41,10 @@ backups/
 profiles/
 .cursor_switch/
 
+# 凭据备份文件（含 token，防止误提交）
+profiles.json.bak*
+*.bak
+
 # OS generated files
 .DS_Store
 .DS_Store?

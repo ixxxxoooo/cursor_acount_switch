@@ -15,7 +15,6 @@ import os
 import sys
 import json
 import sqlite3
-import shutil
 import time
 import uuid
 import hashlib
@@ -52,6 +51,35 @@ class Color:
 def cprint(text, color=Color.WHITE, bold=False, end="\n"):
     prefix = Color.BOLD if bold else ""
     print(f"{prefix}{color}{text}{Color.RESET}", end=end)
+
+
+def human_size(num_bytes):
+    """把字节数格式化为易读字符串。
+
+    @param num_bytes: 字节数
+    @return: 如 "0 B"、"12.3 KB"、"1.6 GB"
+    """
+    size = float(num_bytes)
+    for unit in ["B", "KB", "MB", "GB", "TB"]:
+        if size < 1024 or unit == "TB":
+            return f"{int(size)} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+
+
+def dir_size(path):
+    """递归统计目录体积。
+
+    @param path: 目录路径
+    @return: 目录内所有文件的字节数之和
+    """
+    total = 0
+    try:
+        for item in Path(path).rglob("*"):
+            if item.is_file():
+                total += item.stat().st_size
+    except Exception:
+        pass
+    return total
 
 
 # ==================== 路径与系统管理 ====================
@@ -190,85 +218,167 @@ class CursorAuth:
         "telemetry.sqmId"
     ]
 
+    #: 切换账号时需要清除的键（含 UI/会话状态，避免跨账号残留）
+    MANAGED_KEY_COND = (
+        "key LIKE 'cursorAuth/%' "
+        "OR key IN ('adminSettings.cachedAuthId', 'glass.lastSignedInAuthId', 'cursor.update.sendAuthHeaders') "
+        "OR key LIKE 'cursor/glass.%' "
+        "OR key LIKE 'cloudAgentRepository.agents.%' "
+        "OR key LIKE 'cursor/localLastActivity%'"
+    )
+
+    #: 真正的登录账号信息，也是备份与恢复的唯一范围
+    AUTH_KEY_COND = (
+        "key LIKE 'cursorAuth/%' "
+        "OR key IN ('adminSettings.cachedAuthId', 'glass.lastSignedInAuthId', 'cursor.update.sendAuthHeaders')"
+    )
+
+    #: 精准备份格式版本号
+    BACKUP_VERSION = 2
+
     @staticmethod
-    def backup():
-        state_db = CursorPath.get_state_db()
-        storage_json = CursorPath.get_storage_json()
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        backup_dir = CursorPath.get_app_data_dir() / "backups" / f"backup_{timestamp}"
+    def _new_backup_dir():
+        """生成唯一的备份目录，避免同一秒内重复备份互相覆盖。
+
+        @return: 新建的备份目录 Path
+        """
+        base = CursorPath.get_app_data_dir() / "backups"
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        backup_dir = base / f"backup_{stamp}"
+        if backup_dir.exists():
+            backup_dir = base / f"backup_{stamp}_{uuid.uuid4().hex[:6]}"
         backup_dir.mkdir(parents=True, exist_ok=True)
-
-        if state_db.exists():
-            shutil.copy2(state_db, backup_dir / "state.vscdb")
-        if storage_json.exists():
-            shutil.copy2(storage_json, backup_dir / "storage.json")
-
         return backup_dir
 
     @staticmethod
-    def get_current_auth():
-        state_db = CursorPath.get_state_db()
-        if not state_db.exists():
-            return None
+    def _read_auth_rows(db_path):
+        """以只读方式读取指定数据库中的登录账号键。
 
-        data = {}
-        try:
-            conn = sqlite3.connect(str(state_db), timeout=15)
-            cursor = conn.cursor()
-            cursor.execute("SELECT key, value FROM ItemTable WHERE key LIKE 'cursorAuth/%' OR key IN ('adminSettings.cachedAuthId', 'glass.lastSignedInAuthId', 'cursor.update.sendAuthHeaders') OR key LIKE 'cursor/glass.%' OR key LIKE 'cloudAgentRepository.agents.%'")
-            rows = cursor.fetchall()
-            for k, v in rows:
-                data[k] = v
-            conn.close()
-        except Exception as e:
-            cprint(t("warn_state_db", error=e), Color.YELLOW)
+        @param db_path: state.vscdb 路径（实时库或旧版整库备份均可）
+        @return: {key: value} 字典；读取失败时返回空字典
+        """
+        db_path = Path(db_path)
+        if not db_path.exists():
+            return {}
 
-        # 读取 storage.json 中的机器码
-        storage_json = CursorPath.get_storage_json()
+        # WAL 模式且缺少 -shm 的库（例如静态备份副本）无法以 mode=ro 打开，
+        # 此时退回 immutable=1 只读；实时库有 -shm/-wal，第一种方式即可命中。
+        uri = db_path.resolve().as_uri()
+        last_err = None
+        for suffix in ("?mode=ro", "?immutable=1"):
+            rows = {}
+            try:
+                conn = sqlite3.connect(f"{uri}{suffix}", uri=True, timeout=15)
+                cursor = conn.cursor()
+                cursor.execute(f"SELECT key, value FROM ItemTable WHERE {CursorAuth.AUTH_KEY_COND}")
+                for k, v in cursor.fetchall():
+                    rows[k] = v
+                conn.close()
+                return rows
+            except Exception as e:
+                last_err = e
+
+        cprint(t("warn_state_db", error=last_err), Color.YELLOW)
+        return {}
+
+    @staticmethod
+    def _read_telemetry(storage_json=None):
+        """读取设备指纹键（telemetry.*）。
+
+        @param storage_json: storage.json 路径，默认取实时文件
+        @return: {key: value} 字典
+        """
+        path = Path(storage_json) if storage_json else CursorPath.get_storage_json()
         telemetry = {}
+        if path.exists():
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    s_data = json.load(f)
+                for k in CursorAuth.TELEMETRY_KEYS:
+                    if k in s_data:
+                        telemetry[k] = s_data[k]
+            except Exception:
+                pass
+        return telemetry
+
+    @staticmethod
+    def _cleanup_wal(state_db):
+        """清理社区版 SQLite 可能残留的 -wal / -shm 临时文件。
+
+        @param state_db: state.vscdb 路径
+        """
+        for extra_ext in ["-wal", "-shm"]:
+            extra_file = Path(f"{state_db}{extra_ext}")
+            if extra_file.exists():
+                try:
+                    extra_file.unlink()
+                except Exception:
+                    pass
+
+    @staticmethod
+    def _write_telemetry(telemetry_data):
+        """把设备指纹合并写回 storage.json。
+
+        @param telemetry_data: {key: value} 设备指纹，空则跳过
+        """
+        if not telemetry_data:
+            return
+        storage_json = CursorPath.get_storage_json()
+        s_data = {}
         if storage_json.exists():
             try:
                 with open(storage_json, "r", encoding="utf-8") as f:
                     s_data = json.load(f)
-                    for k in CursorAuth.TELEMETRY_KEYS:
-                        if k in s_data:
-                            telemetry[k] = s_data[k]
             except Exception:
-                pass
-
-        email = data.get("cursorAuth/cachedEmail", "")
-        access_token = data.get("cursorAuth/accessToken", "")
-        plan = data.get("cursorAuth/stripeMembershipType", "Free / Standard")
-        
-        return {
-            "email": email,
-            "plan": plan,
-            "has_token": bool(access_token),
-            "auth_data": data,
-            "telemetry": telemetry
-        }
+                s_data = {}
+        for k, v in telemetry_data.items():
+            s_data[k] = v
+        try:
+            with open(storage_json, "w", encoding="utf-8") as f:
+                json.dump(s_data, f, indent=4)
+        except Exception as e:
+            cprint(t("warn_storage_json", error=e), Color.YELLOW)
 
     @staticmethod
-    def apply_auth(auth_data, telemetry_data=None, generate_new_ids=False):
-        CursorAuth.backup()
+    def backup():
+        """精准备份当前登录账号信息。
 
+        只导出登录账号键与设备指纹（KB 级 JSON），不复制整个 state.vscdb，
+        也不包含标签页/活动记录等非登录数据。
+
+        @return: 备份目录 Path
+        """
+        backup_dir = CursorAuth._new_backup_dir()
+        payload = {
+            "version": CursorAuth.BACKUP_VERSION,
+            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "auth_rows": CursorAuth._read_auth_rows(CursorPath.get_state_db()),
+            "telemetry": CursorAuth._read_telemetry()
+        }
+        with open(backup_dir / "auth.json", "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        return backup_dir
+
+    @staticmethod
+    def apply_snapshot(auth_rows, telemetry_data=None):
+        """把一份登录账号快照写回 state.vscdb 与 storage.json。
+
+        只覆盖登录账号键，标签页、活动记录等其他数据保持不动。
+
+        @param auth_rows: {key: value} 登录账号键快照
+        @param telemetry_data: {key: value} 设备指纹，可选
+        """
         state_db = CursorPath.get_state_db()
         if not state_db.parent.exists():
             state_db.parent.mkdir(parents=True, exist_ok=True)
 
-        # 1. 更新 SQLite
         conn = sqlite3.connect(state_db, timeout=15)
         cursor = conn.cursor()
         cursor.execute("CREATE TABLE IF NOT EXISTS ItemTable (key TEXT PRIMARY KEY, value TEXT)")
-        
-        # 清除现有 auth 和旧 session 相关的键
-        cursor.execute("DELETE FROM ItemTable WHERE key LIKE 'cursorAuth/%' OR key IN ('adminSettings.cachedAuthId', 'glass.lastSignedInAuthId', 'cursor.update.sendAuthHeaders') OR key LIKE 'cursor/glass.%' OR key LIKE 'cloudAgentRepository.agents.%' OR key LIKE 'cursor/localLastActivity%'")
-        
-        # 写入新的 auth 键
-        for k, v in auth_data.items():
+        cursor.execute(f"DELETE FROM ItemTable WHERE {CursorAuth.AUTH_KEY_COND}")
+        for k, v in (auth_rows or {}).items():
             if v is not None:
                 cursor.execute("INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)", (k, str(v)))
-        
         conn.commit()
 
         # 强制将 WAL 日志刷入主库并截断
@@ -279,52 +389,133 @@ class CursorAuth:
             pass
 
         conn.close()
+        CursorAuth._cleanup_wal(state_db)
+        CursorAuth._write_telemetry(telemetry_data)
 
-        # 清理可能残留的 wal / shm 临时文件
-        for extra_ext in ["-wal", "-shm"]:
-            extra_file = Path(f"{state_db}{extra_ext}")
-            if extra_file.exists():
-                try:
-                    extra_file.unlink()
-                except Exception:
-                    pass
+    @staticmethod
+    def restore(backup_dir):
+        """按备份快照精确恢复认证数据。
+
+        兼容两种备份格式：
+        - 新版 auth.json 精准备份；
+        - 旧版整库 state.vscdb 备份（仅从中抽取认证键，不会覆盖实时库）。
+
+        @param backup_dir: 备份目录 Path
+        @return: 是否恢复成功
+        """
+        backup_dir = Path(backup_dir)
+        auth_file = backup_dir / "auth.json"
+        legacy_db = backup_dir / "state.vscdb"
+
+        if auth_file.exists():
+            try:
+                with open(auth_file, "r", encoding="utf-8") as f:
+                    payload = json.load(f)
+            except Exception:
+                return False
+            rows = payload.get("auth_rows", {})
+            telemetry = payload.get("telemetry", {})
+        elif legacy_db.exists():
+            rows = CursorAuth._read_auth_rows(legacy_db)
+            telemetry = CursorAuth._read_telemetry(backup_dir / "storage.json")
+        else:
+            return False
+
+        # 恢复前先给当前状态留一份快照，便于回退
+        CursorAuth.backup()
+        CursorAuth.apply_snapshot(rows, telemetry)
+        return True
+
+    @staticmethod
+    def get_current_auth():
+        """读取当前登录账号信息（仅登录键，不含标签页等活动数据）。
+
+        @return: 含 email/plan/has_token/auth_data/telemetry 的字典；无库时返回 None
+        """
+        state_db = CursorPath.get_state_db()
+        if not state_db.exists():
+            return None
+
+        data = CursorAuth._read_auth_rows(state_db)
+        telemetry = CursorAuth._read_telemetry()
+
+        email = data.get("cursorAuth/cachedEmail", "")
+        access_token = data.get("cursorAuth/accessToken", "")
+        plan = data.get("cursorAuth/stripeMembershipType", "Free / Standard")
+
+        return {
+            "email": email,
+            "plan": plan,
+            "has_token": bool(access_token),
+            "auth_data": data,
+            "telemetry": telemetry
+        }
+
+    @staticmethod
+    def apply_auth(auth_data, telemetry_data=None, generate_new_ids=False):
+        """把一份凭据写入 Cursor，并可选地重置设备指纹。
+
+        @param auth_data: {key: value} 认证键
+        @param telemetry_data: {key: value} 要还原的设备指纹
+        @param generate_new_ids: 为 True 时生成全新的随机设备指纹
+        """
+        CursorAuth.backup()
+
+        state_db = CursorPath.get_state_db()
+        if not state_db.parent.exists():
+            state_db.parent.mkdir(parents=True, exist_ok=True)
+
+        # 1. 更新 SQLite（清除旧认证键后写入新凭据，保留聊天历史等其他数据）
+        conn = sqlite3.connect(state_db, timeout=15)
+        cursor = conn.cursor()
+        cursor.execute("CREATE TABLE IF NOT EXISTS ItemTable (key TEXT PRIMARY KEY, value TEXT)")
+        cursor.execute(f"DELETE FROM ItemTable WHERE {CursorAuth.MANAGED_KEY_COND}")
+        for k, v in auth_data.items():
+            if v is not None:
+                cursor.execute("INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)", (k, str(v)))
+        conn.commit()
+
+        # 强制将 WAL 日志刷入主库并截断
+        try:
+            cursor.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            conn.commit()
+        except Exception:
+            pass
+
+        conn.close()
+        CursorAuth._cleanup_wal(state_db)
 
         # 2. 更新 storage.json (硬件/遥测指纹)
-        storage_json = CursorPath.get_storage_json()
-        s_data = {}
-        if storage_json.exists():
-            try:
-                with open(storage_json, "r", encoding="utf-8") as f:
-                    s_data = json.load(f)
-            except Exception:
-                s_data = {}
-
         if generate_new_ids:
-            # 生成全新的随机指纹
-            s_data["telemetry.macMachineId"] = hashlib.sha256(os.urandom(32)).hexdigest()
-            s_data["telemetry.machineId"] = hashlib.sha256(os.urandom(32)).hexdigest()
-            s_data["telemetry.devDeviceId"] = str(uuid.uuid4())
-            s_data["telemetry.sqmId"] = f"{{{str(uuid.uuid4()).upper()}}}"
+            CursorAuth._write_telemetry(CursorAuth.generate_fingerprint())
         elif telemetry_data:
-            # 使用保存的指纹
-            for k, v in telemetry_data.items():
-                s_data[k] = v
+            CursorAuth._write_telemetry(telemetry_data)
 
-        try:
-            with open(storage_json, "w", encoding="utf-8") as f:
-                json.dump(s_data, f, indent=4)
-        except Exception as e:
-            cprint(t("warn_storage_json", error=e), Color.YELLOW)
+    @staticmethod
+    def generate_fingerprint():
+        """生成一套全新的随机设备指纹。
+
+        @return: {key: value} 设备指纹字典
+        """
+        return {
+            "telemetry.macMachineId": hashlib.sha256(os.urandom(32)).hexdigest(),
+            "telemetry.machineId": hashlib.sha256(os.urandom(32)).hexdigest(),
+            "telemetry.devDeviceId": str(uuid.uuid4()),
+            "telemetry.sqmId": f"{{{str(uuid.uuid4()).upper()}}}"
+        }
 
     @staticmethod
     def clear_auth(generate_new_ids=True):
-        """清空当前登录态，回到未登录初始状态"""
+        """清空当前登录态，回到未登录初始状态。
+
+        @param generate_new_ids: 是否同时重置设备指纹
+        """
         CursorAuth.backup()
         state_db = CursorPath.get_state_db()
         if state_db.exists():
             conn = sqlite3.connect(state_db, timeout=15)
             cursor = conn.cursor()
-            cursor.execute("DELETE FROM ItemTable WHERE key LIKE 'cursorAuth/%' OR key IN ('adminSettings.cachedAuthId', 'glass.lastSignedInAuthId', 'cursor.update.sendAuthHeaders') OR key LIKE 'cursor/glass.%' OR key LIKE 'cloudAgentRepository.agents.%' OR key LIKE 'cursor/localLastActivity%'")
+            cursor.execute(f"DELETE FROM ItemTable WHERE {CursorAuth.MANAGED_KEY_COND}")
             conn.commit()
             try:
                 cursor.execute("PRAGMA wal_checkpoint(TRUNCATE);")
@@ -332,29 +523,10 @@ class CursorAuth:
             except Exception:
                 pass
             conn.close()
-
-            for extra_ext in ["-wal", "-shm"]:
-                extra_file = Path(f"{state_db}{extra_ext}")
-                if extra_file.exists():
-                    try:
-                        extra_file.unlink()
-                    except Exception:
-                        pass
+            CursorAuth._cleanup_wal(state_db)
 
         if generate_new_ids:
-            storage_json = CursorPath.get_storage_json()
-            if storage_json.exists():
-                try:
-                    with open(storage_json, "r", encoding="utf-8") as f:
-                        s_data = json.load(f)
-                    s_data["telemetry.macMachineId"] = hashlib.sha256(os.urandom(32)).hexdigest()
-                    s_data["telemetry.machineId"] = hashlib.sha256(os.urandom(32)).hexdigest()
-                    s_data["telemetry.devDeviceId"] = str(uuid.uuid4())
-                    s_data["telemetry.sqmId"] = f"{{{str(uuid.uuid4()).upper()}}}"
-                    with open(storage_json, "w", encoding="utf-8") as f:
-                        json.dump(s_data, f, indent=4)
-                except Exception:
-                    pass
+            CursorAuth._write_telemetry(CursorAuth.generate_fingerprint())
 
 
 # ==================== Profile 配置文件管理 ====================
@@ -652,7 +824,8 @@ def interactive_menu():
                 cprint(t("no_backups"), Color.DIM)
             else:
                 for idx, b in enumerate(backups[:10], 1):
-                    print(f"  [{idx}] {b.name}")
+                    print(f"  [{idx}] {b.name}  {Color.DIM}({human_size(dir_size(b))}){Color.RESET}")
+            cprint(t("backup_scope_hint"), Color.DIM)
             print("-" * 58)
             print(t("backup_new"))
             print(t("backup_restore"))
@@ -666,14 +839,11 @@ def interactive_menu():
                 if r_idx.isdigit() and 1 <= int(r_idx) <= min(10, len(backups)):
                     target_b = backups[int(r_idx) - 1]
                     CursorProcess.close()
-                    s_db = target_b / "state.vscdb"
-                    s_json = target_b / "storage.json"
-                    if s_db.exists():
-                        shutil.copy2(s_db, CursorPath.get_state_db())
-                    if s_json.exists():
-                        shutil.copy2(s_json, CursorPath.get_storage_json())
-                    cprint(t("restore_ok", name=target_b.name), Color.GREEN)
-                    CursorProcess.launch()
+                    if CursorAuth.restore(target_b):
+                        cprint(t("restore_ok", name=target_b.name), Color.GREEN)
+                        CursorProcess.launch()
+                    else:
+                        cprint(t("restore_failed", name=target_b.name), Color.RED)
             input(t("press_enter"))
 
         elif choice == "8":
@@ -783,7 +953,7 @@ def main():
         cprint(t("cli_login_after_new"), Color.CYAN)
     elif cmd == "backup":
         b_dir = CursorAuth.backup()
-        cprint(t("backup_ok", name=b_dir), Color.GREEN)
+        cprint(t("backup_ok", name=b_dir.name), Color.GREEN)
     elif cmd == "lang":
         if args.target:
             if set_language(args.target):

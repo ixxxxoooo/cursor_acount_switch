@@ -17,7 +17,7 @@ Switch between multiple Cursor accounts in seconds via three interfaces: the **m
   - macOS menu bar tray: open from the top-right corner, with support for renaming, deleting and syncing credentials.
   - Terminal interactive color menu: pure keyboard operation, beginner friendly.
   - CLI fast commands: `cs use`, `cs rename`, `cs list` — one line to finish.
-- **Data safety & auto backup**: every write operation is snapshotted automatically to `~/.cursor_switch/backups/`, with restore support.
+- **Data safety & precise backup**: every write operation snapshots only the login credentials (~KB-sized `auth.json`) to `~/.cursor_switch/backups/`, with restore support. The full `state.vscdb` is never copied, and tabs, chat history and activity records are never included.
 - **Low resource usage**: built on Python 3 + macOS Cocoa status bar, the tray stays resident at ~70–90MB memory.
 - **Multilingual UI**: English (default) and Simplified Chinese are fully supported across the CLI, interactive menu and tray.
 
@@ -81,7 +81,7 @@ A **Cursor icon + current account name** will appear in the **top-right menu bar
 | `cs new` | Clear the login state and restart Cursor to log in a new account | `cs new` |
 | `cs tray -d` | Launch the menu bar tray in the background | `cs tray -d` |
 | `cs delete <name>` | Delete a Profile | `cs delete old` |
-| `cs backup` | Manually back up the current auth database | `cs backup` |
+| `cs backup` | Manually snapshot the current login credentials (~KB) | `cs backup` |
 | `cs lang [en\|zh]` | View or switch the display language | `cs lang zh` |
 
 ---
@@ -210,12 +210,40 @@ Search for `menu_bar` or `python3` in Activity Monitor. Memory is around 70–90
 
 ---
 
+## Backups & Data Safety
+
+Every write operation — switching accounts, clearing the login state, or `cs backup` — snapshots the current state first.
+
+**What a backup contains**
+
+- Only the **login credentials**: the `cursorAuth/*` keys plus `adminSettings.cachedAuthId`, `glass.lastSignedInAuthId` and `cursor.update.sendAuthHeaders` — ~2 KB in total.
+- The device fingerprint (`telemetry.*` from `storage.json`).
+
+**What a backup never contains**
+
+- The `state.vscdb` database itself, which holds chat history, extensions, keybindings and workspace settings.
+- Tab/project state (`cursor/glass.*`), activity records (`cursor/localLastActivity*`) or agent state (`cloudAgentRepository.agents.*`).
+
+**Restoring**
+
+Open the interactive menu and choose option `7` (Backups & Restore):
+
+```bash
+cs          # then choose 7 → R
+```
+
+Restore writes back **only the login keys**, leaving tabs, chat history and other settings untouched. The current state is snapshotted automatically before restoring, so a restore can itself be undone.
+
+> Backups created by older versions copied the entire `state.vscdb` (1.6 GB+). They are still restorable: the tool extracts just the login keys from them instead of overwriting your live database.
+
+---
+
 ## Storage & Data Locations
 
 | Path | Description |
 | :--- | :--- |
-| `~/.cursor_switch/profiles.json` | Profile configuration |
-| `~/.cursor_switch/backups/` | Automatic backup snapshots |
+| `~/.cursor_switch/profiles.json` | Saved accounts — login credentials only |
+| `~/.cursor_switch/backups/` | Login-credential snapshots (`auth.json`, ~KB each); legacy full-DB backups remain restorable |
 | `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` | Cursor auth database |
 | `~/Library/Application Support/Cursor/User/globalStorage/storage.json` | Device fingerprint config |
 

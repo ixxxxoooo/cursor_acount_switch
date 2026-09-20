@@ -17,7 +17,7 @@
   - macOS 顶部菜单栏托盘：右上角点开即切，支持子菜单改名、删除、同步凭据。
   - 终端彩色交互菜单：纯键盘操作，新手友好。
   - CLI 极速指令：`cs use`、`cs rename`、`cs list` 一行完成操作。
-- **数据安全与自动备份**：每次写操作在 `~/.cursor_switch/backups/` 自动快照，支持还原。
+- **数据安全与精准备份**：每次写操作只把登录账号信息（约 KB 级 `auth.json`）快照到 `~/.cursor_switch/backups/`，支持还原。不再复制整个 `state.vscdb`，也不包含标签页、聊天记录与活动记录。
 - **低资源占用**：基于 Python 3 + macOS Cocoa 状态栏，托盘常驻约 70–90MB 内存。
 - **多语言界面**：支持英文（默认）与简体中文，覆盖 CLI、交互菜单与托盘全部界面。
 
@@ -81,7 +81,7 @@ cs tray -d
 | `cs new` | 清理登录态并重启 Cursor，用于登录新账号 | `cs new` |
 | `cs tray -d` | 后台启动菜单栏托盘 | `cs tray -d` |
 | `cs delete <名称>` | 删除指定 Profile | `cs delete 旧账号` |
-| `cs backup` | 手动备份当前认证数据库 | `cs backup` |
+| `cs backup` | 手动备份当前登录账号信息（约 KB） | `cs backup` |
 | `cs lang [en\|zh]` | 查看或切换显示语言 | `cs lang zh` |
 
 ---
@@ -210,12 +210,40 @@ python3 scripts/extract_icons.py
 
 ---
 
+## 备份与数据安全
+
+每次写操作——切换账号、清空登录态或执行 `cs backup`——都会先对当前状态做一次快照。
+
+**备份包含什么**
+
+- 只包含**登录账号信息**：`cursorAuth/*` 系列键，以及 `adminSettings.cachedAuthId`、`glass.lastSignedInAuthId`、`cursor.update.sendAuthHeaders`，合计约 2 KB。
+- 设备指纹（`storage.json` 中的 `telemetry.*`）。
+
+**备份不含什么**
+
+- `state.vscdb` 数据库本体（聊天记录、插件、快捷键、工作区设置都在里面）。
+- 标签页/项目状态（`cursor/glass.*`）、活动记录（`cursor/localLastActivity*`）、Agent 状态（`cloudAgentRepository.agents.*`）。
+
+**恢复**
+
+进入交互菜单选择 `7`（备份与恢复管理）：
+
+```bash
+cs          # 然后选 7 → R
+```
+
+恢复时**只写回登录键**，标签页、聊天记录等其他设置不受影响。恢复前会自动为当前状态再存一份快照，因此恢复本身也可以回退。
+
+> 旧版本创建的备份是整库拷贝（1.6 GB 以上），现在依然可以还原：工具只会从中抽取登录键，不会用旧库覆盖你当前的数据库。
+
+---
+
 ## 存储与数据位置
 
 | 路径 | 说明 |
 | :--- | :--- |
-| `~/.cursor_switch/profiles.json` | Profile 配置 |
-| `~/.cursor_switch/backups/` | 自动备份快照 |
+| `~/.cursor_switch/profiles.json` | 已保存的账号——仅登录账号信息 |
+| `~/.cursor_switch/backups/` | 登录信息快照（`auth.json`，每份约 KB）；旧版整库备份仍可还原 |
 | `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` | Cursor 认证数据库 |
 | `~/Library/Application Support/Cursor/User/globalStorage/storage.json` | 设备指纹配置 |
 

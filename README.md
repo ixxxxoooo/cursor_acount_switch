@@ -6,6 +6,8 @@ A **lightweight, safe, lossless hot-swap** multi-account manager built for Curso
 
 Switch between multiple Cursor accounts in seconds via three interfaces: the **macOS menu bar tray**, the **terminal interactive color menu**, and the **CLI fast commands**.
 
+![Cursor Account Switcher menu bar tray](assets/tray-menu.png)
+
 ---
 
 ## Key Features

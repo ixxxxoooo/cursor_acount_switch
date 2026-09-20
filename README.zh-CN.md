@@ -6,6 +6,8 @@
 
 支持通过 **macOS 菜单栏托盘**、**终端彩色交互菜单** 与 **CLI 极速指令** 三种方式秒级切换多个 Cursor 账号。
 
+![Cursor Account Switcher 菜单栏托盘](assets/tray-menu.png)
+
 ---
 
 ## 核心亮点

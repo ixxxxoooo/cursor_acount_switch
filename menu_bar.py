@@ -641,7 +641,9 @@ class CursorTrayApp(rumps.App):
             cancel=t("dlg_cancel")
         )
         if confirmed:
-            CursorProcess.close()
+            if not CursorProcess.close():
+                show_alert(t("alert_error"), t("close_still_running"))
+                return
             CursorAuth.clear_auth(generate_new_ids=True)
             CursorProcess.launch()
             show_notification(
@@ -657,7 +659,9 @@ class CursorTrayApp(rumps.App):
 
     def on_restart_cursor(self, sender):
         """重启 Cursor 客户端。 @author ygw"""
-        CursorProcess.close()
+        if not CursorProcess.close():
+            show_alert(t("alert_error"), t("close_still_running"))
+            return
         CursorProcess.launch()
         show_notification(t("app_name"), t("notif_cursor_restarted"))
         self.build_menu()

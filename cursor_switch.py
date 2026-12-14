@@ -20,6 +20,7 @@ import uuid
 import hashlib
 import platform
 import argparse
+import signal
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -50,7 +51,31 @@ class Color:
 
 def cprint(text, color=Color.WHITE, bold=False, end="\n"):
     prefix = Color.BOLD if bold else ""
-    print(f"{prefix}{color}{text}{Color.RESET}", end=end)
+    try:
+        print(f"{prefix}{color}{text}{Color.RESET}", end=end)
+    except (OSError, ValueError):
+        # 终端已被销毁（例如在 Cursor 内置终端运行、Cursor 退出后终端随之关闭）时，
+        # 输出失败不应中断切换流程，否则会停在"已关闭 Cursor、尚未写入凭据"的半截状态
+        pass
+
+
+def log_event(message):
+    """追加一行操作日志到 ~/.cursor_switch/switch.log，便于事后排查切换失败。
+
+    日志只记录步骤与结果，不写入任何令牌等凭据；写日志失败时静默忽略。
+
+    @param message: 日志内容
+    """
+    try:
+        log_file = Path.home() / ".cursor_switch" / "switch.log"
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        # 超过 1MB 就轮转为 .old，避免无限增长
+        if log_file.exists() and log_file.stat().st_size > 1024 * 1024:
+            log_file.replace(log_file.with_suffix(".log.old"))
+        with open(log_file, "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} [pid={os.getpid()}] {message}\n")
+    except Exception:
+        pass
 
 
 def human_size(num_bytes):
@@ -124,58 +149,141 @@ class CursorPath:
 
 # ==================== 进程管理 (检测/退出/启动) ====================
 class CursorProcess:
+    #: macOS 下用于识别 Cursor 主进程与全部 helper 的命令行关键字
+    MAC_PROCESS_PATTERN = "/Cursor.app/"
+
+    #: 优雅退出的最长等待秒数。
+    #: 新版 Cursor 退出时要对 state.vscdb 做 WAL 检查点与令牌残留清理，
+    #: 聊天记录多时库可达数 GB，3~4 秒远远不够；超时才会强杀。
+    GRACEFUL_QUIT_TIMEOUT = 30
+
     @staticmethod
     def is_running():
         sys_name = CursorPath.get_system()
         try:
             if "darwin" in sys_name:
-                res = subprocess.run(["pgrep", "-f", "/Cursor.app/"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                res = subprocess.run(["pgrep", "-f", CursorProcess.MAC_PROCESS_PATTERN], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 return res.returncode == 0
             elif "windows" in sys_name:
                 res = subprocess.run(["tasklist", "/FI", "IMAGENAME eq Cursor.exe"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 return "Cursor.exe" in res.stdout
             else:
-                res = subprocess.run(["pgrep", "-f", "cursor"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                # 按进程名精确匹配；`-f cursor` 会把本脚本（cursor_switch.py）自己也匹配进去
+                res = subprocess.run(["pgrep", "-xi", "cursor"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 return res.returncode == 0
         except Exception:
             return False
 
     @staticmethod
+    def _request_quit():
+        """向 Cursor 发出"正常退出"请求，不等待结果。"""
+        sys_name = CursorPath.get_system()
+        try:
+            if "darwin" in sys_name:
+                # 加超时：Cursor 若弹出"是否退出"确认框，osascript 会一直阻塞，不能卡死托盘主线程
+                subprocess.run(["osascript", "-e", 'tell application "Cursor" to quit'],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            elif "windows" in sys_name:
+                subprocess.run(["taskkill", "/IM", "Cursor.exe", "/T"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            else:
+                subprocess.run(["pkill", "-xi", "cursor"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        except subprocess.TimeoutExpired:
+            # 请求已送达，只是 Cursor 还没应答（可能在等用户确认），交给后面的等待循环处理
+            pass
+
+    @staticmethod
+    def _force_kill():
+        """强制结束 Cursor 全部进程。"""
+        sys_name = CursorPath.get_system()
+        if "darwin" in sys_name:
+            subprocess.run(["pkill", "-9", "-f", CursorProcess.MAC_PROCESS_PATTERN], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif "windows" in sys_name:
+            subprocess.run(["taskkill", "/F", "/IM", "Cursor.exe", "/T"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            subprocess.run(["pkill", "-9", "-xi", "cursor"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    @staticmethod
+    def _wait_until_stopped(timeout):
+        """轮询等待 Cursor 全部进程退出。
+
+        @param timeout: 最长等待秒数
+        @return: True 表示已全部退出
+        """
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if not CursorProcess.is_running():
+                return True
+            time.sleep(0.5)
+        return not CursorProcess.is_running()
+
+    @staticmethod
     def close():
+        """关闭 Cursor 并确认进程已全部退出。
+
+        先请求正常退出并耐心等待（让 Cursor 把状态完整写回数据库），
+        超时才强杀；最终仍有进程残留则返回 False，调用方必须据此中止后续写库，
+        否则会与仍在运行的 Cursor 争抢同一个数据库。
+
+        @return: True 表示 Cursor 已完全退出（或本来就没在运行）
+        """
         if not CursorProcess.is_running():
             return True
 
         cprint(t("closing_cursor"), Color.YELLOW)
-        sys_name = CursorPath.get_system()
+        log_event("请求 Cursor 正常退出")
         try:
-            if "darwin" in sys_name:
-                # 优雅退出
-                subprocess.run(["osascript", "-e", 'tell application "Cursor" to quit'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                for _ in range(12):
-                    time.sleep(0.3)
-                    if not CursorProcess.is_running():
-                        break
-                # 若仍有 helper 残留则强杀
-                if CursorProcess.is_running():
-                    subprocess.run(["pkill", "-9", "-f", "/Cursor.app/"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            elif "windows" in sys_name:
-                subprocess.run(["taskkill", "/IM", "Cursor.exe", "/T"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                time.sleep(1)
-                if CursorProcess.is_running():
-                    subprocess.run(["taskkill", "/F", "/IM", "Cursor.exe", "/T"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            else:
-                subprocess.run(["pkill", "-f", "cursor"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                time.sleep(1)
-                if CursorProcess.is_running():
-                    subprocess.run(["pkill", "-9", "-f", "cursor"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            CursorProcess._request_quit()
+            timeout = CursorProcess.GRACEFUL_QUIT_TIMEOUT
+            if not CursorProcess._wait_until_stopped(timeout):
+                cprint(t("close_force_kill", seconds=timeout), Color.YELLOW)
+                log_event(f"{timeout}s 内未能正常退出，执行强制结束")
+                CursorProcess._force_kill()
+                CursorProcess._wait_until_stopped(5)
+
+            if CursorProcess.is_running():
+                cprint(t("close_still_running"), Color.RED)
+                log_event("强制结束后 Cursor 仍在运行，关闭失败")
+                return False
 
             # 等待文件锁彻底释放
             time.sleep(0.6)
             cprint(t("cursor_closed"), Color.GREEN)
+            log_event("Cursor 已完全退出")
             return True
         except Exception as e:
             cprint(t("close_failed", error=e), Color.RED)
+            log_event(f"关闭 Cursor 异常: {e}")
             return False
+
+    @staticmethod
+    def is_launched_from_cursor():
+        """判断当前脚本是否由 Cursor 自己拉起（内置终端 / Agent 终端等）。
+
+        此时 Cursor 一退出，终端被销毁，脚本会在"已退出 Cursor、尚未写入凭据"时被一并杀掉。
+        仅 macOS 检测：沿父进程链向上查找命令行中含 Cursor.app 的祖先。
+
+        @return: True 表示祖先进程中有 Cursor
+        """
+        if "darwin" not in CursorPath.get_system():
+            return False
+        pid = os.getpid()
+        try:
+            for _ in range(32):
+                res = subprocess.run(["ps", "-o", "ppid=,command=", "-p", str(pid)],
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                line = res.stdout.strip()
+                if not line:
+                    return False
+                ppid_str, _, command = line.partition(" ")
+                # 第一轮是自己（命令行里不会有 Cursor.app），从父进程开始判断
+                if pid != os.getpid() and CursorProcess.MAC_PROCESS_PATTERN in command:
+                    return True
+                pid = int(ppid_str)
+                if pid <= 1:
+                    return False
+        except Exception:
+            return False
+        return False
 
     @staticmethod
     def launch():
@@ -556,6 +664,8 @@ class ProfileManager:
             return False
 
         profiles = ProfileManager.load_profiles()
+        # 未显式给备注时沿用原有备注（托盘"同步当前 Profile"会走到这里，不应把备注清空）
+        remark = remark or profiles.get(profile_name, {}).get("remark", "")
         profiles[profile_name] = {
             "email": current.get("email") or t("unknown_email"),
             "plan": current.get("plan") or "Free / Pro",
@@ -569,6 +679,61 @@ class ProfileManager:
         return True
 
     @staticmethod
+    def _auth_id(auth_data):
+        """取账号的稳定 ID（同一邮箱用不同登录方式会得到不同 ID）。
+
+        @param auth_data: Profile 或实时库中的登录键字典
+        @return: authId 字符串；取不到时返回空串
+        """
+        return (auth_data.get("glass.lastSignedInAuthId")
+                or auth_data.get("cursorAuth/stripeMembershipAuthId")
+                or "")
+
+    @staticmethod
+    def sync_live_to_matching_profile():
+        """把当前实时登录态回写到与之对应的 Profile。
+
+        新版 Cursor 在运行中会刷新、轮换令牌（旧格式令牌还会被升级为加密格式）。
+        若不回写，Profile 里保存的是几周前的旧令牌，迟早过期，之后再切回该账号就会登录失败。
+        只更新已存在且账号匹配的 Profile，绝不会新建 Profile。
+
+        @return: 被同步的 Profile 名称；没有匹配项或当前未登录时返回 None
+        """
+        current = CursorAuth.get_current_auth()
+        if not current or not current.get("has_token") or not current.get("email"):
+            return None
+
+        profiles = ProfileManager.load_profiles()
+        live_id = ProfileManager._auth_id(current.get("auth_data", {}))
+        for name, profile in profiles.items():
+            if profile.get("email") != current["email"]:
+                continue
+            # 邮箱相同但 authId 明确不同，说明是另一种登录方式的账号，不能互相覆盖
+            saved_id = ProfileManager._auth_id(profile.get("auth_data", {}))
+            if live_id and saved_id and live_id != saved_id:
+                continue
+            profile["auth_data"] = current.get("auth_data", {})
+            profile["telemetry"] = current.get("telemetry", {})
+            profile["plan"] = current.get("plan") or profile.get("plan")
+            profile["saved_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            ProfileManager.save_profiles(profiles)
+            return name
+        return None
+
+    @staticmethod
+    def _ignore_hangup():
+        """忽略终端挂断信号。
+
+        在 Cursor 内置终端里运行时，Cursor 一退出终端就会向脚本发 SIGHUP，
+        默认行为是直接终止进程，导致凭据没写完。忽略后脚本可继续完成切换。
+        """
+        try:
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        except (AttributeError, ValueError, OSError):
+            # Windows 没有 SIGHUP；非主线程不允许设置信号处理，均可忽略
+            pass
+
+    @staticmethod
     def switch_to_profile(profile_name, restart=True):
         profiles = ProfileManager.load_profiles()
         if profile_name not in profiles:
@@ -579,23 +744,39 @@ class ProfileManager:
         cprint(t("switching_to", name=profile_name), Color.CYAN, bold=True)
         cprint(t("switch_email", email=target.get('email', t('unknown_email_short'))), Color.CYAN)
         cprint(t("switch_remark", remark=target.get('remark') or t('remark_none')), Color.CYAN)
+        log_event(f"开始切换到 Profile [{profile_name}] ({target.get('email')})")
 
-        # 1. 安全关闭 Cursor
-        CursorProcess.close()
+        ProfileManager._ignore_hangup()
 
-        # 2. 写入目标凭据
+        # 1. 安全关闭 Cursor；没有完全退出就不能写库，否则会与运行中的 Cursor 争抢数据库
+        if not CursorProcess.close():
+            log_event("切换中止：Cursor 未能关闭")
+            return False
+
+        # 2. Cursor 已退出、数据库内容已定稿：把当前账号的最新登录态回写到它自己的 Profile，
+        #    防止其保存的旧令牌过期；随后重新读取，保证拿到的目标 Profile 是最新的
+        synced = ProfileManager.sync_live_to_matching_profile()
+        if synced:
+            cprint(t("profile_auto_synced", name=synced), Color.DIM)
+            log_event(f"已把当前登录态回写到 Profile [{synced}]")
+        target = ProfileManager.load_profiles().get(profile_name, target)
+
+        # 3. 写入目标凭据
         CursorAuth.apply_auth(
             auth_data=target.get("auth_data", {}),
             telemetry_data=target.get("telemetry", {})
         )
 
         cprint(t("credentials_written"), Color.GREEN)
+        log_event("目标凭据已写入")
 
-        # 3. 重启 Cursor
+        # 4. 重启 Cursor
         if restart:
             CursorProcess.launch()
+            log_event("已重新启动 Cursor")
 
         cprint(t("switch_done", email=target.get('email')), Color.GREEN, bold=True)
+        log_event(f"切换完成 -> {target.get('email')}")
         return True
 
     @staticmethod
@@ -747,8 +928,7 @@ def interactive_menu():
         elif choice == "4":
             cprint(t("new_account_hint"), Color.YELLOW)
             confirm = input(f"{Color.BOLD}{t('confirm_prompt')}{Color.RESET}").strip().lower()
-            if confirm == "y":
-                CursorProcess.close()
+            if confirm == "y" and CursorProcess.close():
                 CursorAuth.clear_auth(generate_new_ids=True)
                 cprint(t("auth_reset_done"), Color.GREEN)
                 CursorProcess.launch()
@@ -838,8 +1018,9 @@ def interactive_menu():
                 r_idx = input(f"{t('input_restore_index')}").strip()
                 if r_idx.isdigit() and 1 <= int(r_idx) <= min(10, len(backups)):
                     target_b = backups[int(r_idx) - 1]
-                    CursorProcess.close()
-                    if CursorAuth.restore(target_b):
+                    if not CursorProcess.close():
+                        pass  # close() 已提示原因，Cursor 未退出时不能恢复
+                    elif CursorAuth.restore(target_b):
                         cprint(t("restore_ok", name=target_b.name), Color.GREEN)
                         CursorProcess.launch()
                     else:
@@ -877,6 +1058,33 @@ def interactive_menu():
 
 
 # ==================== CLI 命令行参数解析 ====================
+def relaunch_detached_if_in_cursor(argv):
+    """若脚本由 Cursor 自己拉起，则改在独立会话里后台重新执行同一条命令。
+
+    切换账号必须先退出 Cursor。如果脚本跑在 Cursor 的内置终端 / Agent 终端里，
+    Cursor 一退出终端就被销毁，脚本会在写入凭据之前被一并杀掉，表现为
+    "Cursor 被关了、账号却没切、也没有任何备份"。脱离 Cursor 的会话后即可完整执行。
+
+    @param argv: 原样传给新进程的命令行参数（不含脚本名）
+    @return: True 表示已转入后台，当前进程应直接退出
+    """
+    if os.environ.get("CS_DETACHED") == "1" or not CursorProcess.is_launched_from_cursor():
+        return False
+
+    log_file = Path.home() / ".cursor_switch" / "switch.log"
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, CS_DETACHED="1")
+    with open(log_file, "a", encoding="utf-8") as lf:
+        subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), *argv],
+            stdin=subprocess.DEVNULL, stdout=lf, stderr=lf,
+            start_new_session=True, env=env,
+        )
+    log_event(f"检测到在 Cursor 内运行，已转入后台执行: {' '.join(argv)}")
+    cprint(t("detached_notice", log=log_file), Color.YELLOW)
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=t("cli_description"),
@@ -932,6 +1140,11 @@ def main():
         return
 
     cmd = args.command
+
+    # 会退出 Cursor 的命令：若由 Cursor 内部拉起，先脱离 Cursor 的会话再执行
+    if cmd in ("use", "switch", "new") and relaunch_detached_if_in_cursor(sys.argv[1:]):
+        return
+
     if cmd == "current":
         print_banner()
         print_current_status()
@@ -940,13 +1153,16 @@ def main():
     elif cmd == "save":
         ProfileManager.save_current_as_profile(args.name, args.remark)
     elif cmd in ("use", "switch"):
-        ProfileManager.switch_to_profile(args.name, restart=not args.no_restart)
+        if not ProfileManager.switch_to_profile(args.name, restart=not args.no_restart):
+            sys.exit(1)
     elif cmd in ("rename", "mv"):
         ProfileManager.rename_profile(args.old_name, args.new_name, args.remark)
     elif cmd in ("delete", "rm"):
         ProfileManager.delete_profile(args.name)
     elif cmd == "new":
-        CursorProcess.close()
+        ProfileManager._ignore_hangup()
+        if not CursorProcess.close():
+            sys.exit(1)
         CursorAuth.clear_auth(generate_new_ids=True)
         cprint(t("auth_reset_done"), Color.GREEN)
         CursorProcess.launch()
